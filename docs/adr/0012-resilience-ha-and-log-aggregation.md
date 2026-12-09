@@ -1,0 +1,39 @@
+# Multi-replica HA behind dual-port Nginx, degraded readiness, and Loki log aggregation
+
+> **Status:** Accepted (2026-12-09).
+
+To satisfy Delivery 2 resilience (**R1**, **R2**) and observability (**O1**, **O2**) criteria cleanly without depending on external peers during failure-injection demos, Places runs two replicas behind a dual-port Nginx reverse proxy with PostgreSQL advisory-lock outbox leader failover, keeps `/health/ready` returning `200` (degraded) during RabbitMQ outages so outbox buffering remains reachable, and ships structured JSON logs with `X-Correlation-Id` directly to Loki alongside Prometheus metrics in Grafana.
+
+## Decision
+
+1. **Two distinct resilience patterns for R1 and R2 (plus ADR-0002 rating fallback):**
+   - **R1 — Transactional Outbox + RabbitMQ publisher confirms & exponential-backoff reconnect** (protects against **RabbitMQ outage**, extending [ADR-0006](./0006-transactional-outbox.md) and [ADR-0009](./0009-rabbitmq-shared-broker.md)): the outbox relay polls every `1000 ms` (batch `50`, ordered by `seq ASC`), uses RabbitMQ publisher confirms (`5000 ms` timeout), and reconnects on broker drop with exponential backoff (`1s → 2s → 4s → …` capped at `30s`, with jitter). Stopping RabbitMQ leaves `POST /bookings` committing `201` into PostgreSQL + `outbox`; restarting RabbitMQ flushes `BookingConfirmed` automatically.
+   - **R2 — Multi-replica high availability + probes + graceful shutdown + outbox leader failover + competing consumers** (protects against **Places replica failure**): Docker Compose runs two replicas (`places-1`, `places-2`) with `restart: on-failure` behind a single Nginx reverse proxy exposing two ports that preserve [ADR-0011](./0011-jwt-validation-and-venue-manager-role.md)'s listener isolation:
+     - Public Gateway-facing port (`:8080` → `places-1:3000`, `places-2:3000`): strictly `/venues*` with RS256 Bearer JWT only.
+     - Internal port (`:8081` → `places-1:3001`, `places-2:3001`): `/venues*`, `/bookings*`, `X-Service-Name`.
+     Nginx uses `proxy_next_upstream error timeout http_502 http_503 http_504` (`max_fails=1 fail_timeout=5s`) to fail over transparently. A dedicated PostgreSQL session connection holds `pg_try_advisory_lock(hashtext('places_outbox_relay'))` so only one replica runs the outbox relay at a time; when the leader dies, PostgreSQL releases the session lock automatically on TCP disconnect and the surviving replica acquires it on its next 1-second tick. Both replicas consume `places.event-cancelled` as competing consumers with manual acknowledgements, so RabbitMQ requeues any unacked delivery to the survivor. On `SIGTERM`, a replica flips `draining = true` (`/health/ready` → `503`), drains in-flight HTTP requests (10-second cap), stops the outbox relay, cancels its RabbitMQ consumer, closes the PostgreSQL pool, and exits `0`.
+   - **Built-in 3rd safeguard ([ADR-0002](./0002-cached-venue-rating.md)):** `refreshRatings` runs every 5 minutes (configurable via `RATINGS_REFRESH_INTERVAL_MS`) with a `3000 ms` HTTP timeout (`AbortSignal.timeout`), keeping cached PostgreSQL Ratings on Reviews failure or timeout and skipping cleanly when `REVIEWS_URL` is unset.
+
+2. **Degraded-mode readiness probe (`/health/ready`):**
+   - `/health/live`, `/health/ready`, and `/metrics` are served unauthenticated on each replica's internal listener (`:3001`) only, never on the public listener (`:3000`).
+   - `/health/live` returns `200` while the process is alive and not shutting down.
+   - `/health/ready` runs `SELECT 1` against PostgreSQL (`1000 ms` timeout) and returns `503` if draining or if PostgreSQL is unreachable. When PostgreSQL is up and RabbitMQ is down, `/health/ready` returns **`200`** with `{ status: "ok", dependencies: { postgres: "up", rabbitmq: "degraded" } }`.
+
+3. **Structured JSON logging + `X-Correlation-Id` + Loki log aggregation for O2 (alongside Prometheus + Grafana for O1):**
+   - **O1:** Every replica exposes `/metrics` (`prom-client`) with `http_requests_total`, `http_request_errors_total` (`4xx`/`5xx`), `http_request_duration_seconds` (histogram), `places_outbox_pending`, and `places_rabbitmq_connected`. Prometheus scrapes `places-1:3001` and `places-2:3001` every `5s`, feeding a committed, auto-provisioned Grafana dashboard JSON (request rate, error rate, p95 latency, outbox depth, and Loki logs).
+   - **O2:** Places logs structured JSON with Pino, generates or propagates `X-Correlation-Id` (echoed on every HTTP response and attached to HTTP, SQL, outbox, and consumer logs), and pushes logs directly to Loki via `pino-loki` (when `LOKI_URL` is configured, while continuing to log JSON to stdout). Operators answer: *"Why did request `<correlation-id>` fail, which replica handled it, and did its outbox message reach RabbitMQ?"* directly inside Grafana.
+
+## Considered options
+
+- **Use Cached Venue Rating fallback against Reviews (G1) as R2 instead of Multi-replica HA.** Rejected for the headlined R2 demo slot. Group 1's Reviews service currently has no Docker/Compose deployment, so using G1 for R2 would force mocking a peer or risk demo fragility. Multi-replica HA directly matches the rubric's Lecture 8/10 resilience topics (competing consumers, replicas, probes, graceful shutdown) and is 100% self-contained (`docker kill places-1` / `docker stop places-1`), while ADR-0002's cached Rating fallback remains implemented in code.
+- **Fail `/health/ready` (`503`) when RabbitMQ is down.** Rejected. Returning `503` on broker outage would cause Nginx to pull all replicas out of rotation while RabbitMQ is stopped, turning a broker outage into total REST API unavailability and defeating R1's Transactional Outbox buffering. Reporting `rabbitmq: "degraded"` with `200` (and exporting `places_rabbitmq_connected = 0` + `places_outbox_pending` in Prometheus) keeps Bookings flowing while alerting operators.
+- **OpenTelemetry distributed tracing + Grafana Tempo for O2.** Rejected. Adds heavier SDK instrumentation across Express, `pg`, and `amqplib` plus a Tempo container for a single service. Structured JSON logs with `X-Correlation-Id` in Loki implement Richardson's Log Aggregation pattern with far lower operational overhead while still sharing the same Grafana UI.
+- **Health Check API alone for O2.** Rejected. While `/health/live` and `/health/ready` are implemented for probes, log aggregation with correlation IDs answers richer cross-replica and asynchronous debugging questions (linking an HTTP request to its outbox flush) and avoids any ambiguity about whether basic health endpoints qualify as a full second observability pattern.
+- **Ship logs to Loki via Promtail / Grafana Alloy sidecar instead of `pino-loki`.** Rejected. Promtail/Alloy requires mounting the host Docker socket (`/var/run/docker.sock`) and running an extra container. Pushing directly from Node via `pino-loki` (gracefully disabled when `LOKI_URL` is unset) keeps standalone Compose portable across macOS/Linux hosts with zero privileged mounts.
+
+## Consequences
+
+- `docker kill places-1` (exit `137`) demonstrates automatic container restart (`restart: on-failure`), zero failed HTTP requests via Nginx failover, immediate outbox advisory-lock handover, and RabbitMQ redelivery; `docker stop places-1` (exit `0`) demonstrates graceful `SIGTERM` draining and sustained single-replica operation.
+- Prometheus scrapes both replicas individually (`places-1:3001`, `places-2:3001`) so per-replica metrics stay accurate (never scraped through Nginx load balancing, which would randomize counters across scrapes).
+- Operational endpoints (`/health/live`, `/health/ready`, `/metrics`) stay out of `openapi.yaml`, which remains 1:1 with the 13 domain REST operations from Delivery 1.
+- The Delivery 2 report must document these exact thresholds, metric names, listener ports, and demo commands so code and report remain in lockstep (rubric pass/fail alignment rule).
