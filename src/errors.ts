@@ -35,10 +35,12 @@ function toProblem(error: unknown): Problem {
       return blank(status, error instanceof Error ? error.message : undefined);
     }
   }
+  // shortcut: console until Pino lands in Track E, replace then.
   console.error(error);
   return blank(500);
 }
 
+// shortcut: no `X-Correlation-Id` on problem responses yet, Track E adds it with the correlation middleware.
 /** Answers every error as `application/problem+json`, never leaking a 500's internals. */
 export const problemHandler: ErrorRequestHandler = (error, _req, res, _next) => {
   const { status, type, title, detail } = toProblem(error);
