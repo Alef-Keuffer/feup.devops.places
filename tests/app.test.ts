@@ -10,7 +10,7 @@ const issuer = 'https://auth.example.test';
 const audience = 'dcn-event-platform';
 const userId = '6f1c2b8e-3d4a-4f5b-9c6d-7e8f9a0b1c2d';
 
-let privateKey: CryptoKey;
+let privateKey: Awaited<ReturnType<typeof generateKeyPair>>['privateKey'];
 const servers: Server[] = [];
 let publicBase: string;
 let internalBase: string;
@@ -109,7 +109,7 @@ describe('internal listener', () => {
   it('accepts a Bearer JWT', async () => {
     const res = await fetch(`${internalBase}/bookings`, { headers: { authorization: await bearer() } });
     expect(res.status).toBe(200);
-    expect((await res.json()).user.id).toBe(userId);
+    expect(await res.json()).toMatchObject({ user: { id: userId } });
   });
 
   it('answers 401 with neither X-Service-Name nor a Bearer JWT', async () => {

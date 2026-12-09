@@ -42,8 +42,8 @@ beforeAll(async () => {
   app.post('/echo', (req, res) => res.json(req.body));
   app.use(notFound);
   app.use(problemHandler);
-  await new Promise<void>((resolve) => {
-    server = app.listen(0, resolve);
+  server = await new Promise<Server>((resolve) => {
+    const s = app.listen(0, () => resolve(s));
   });
   base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
 });
@@ -53,7 +53,7 @@ afterAll(() => new Promise((resolve) => server.close(resolve)));
 async function problem(path: string, init?: RequestInit) {
   const res = await fetch(base + path, init);
   expect(res.headers.get('content-type')).toMatch(/^application\/problem\+json/);
-  return { status: res.status, body: await res.json() };
+  return { status: res.status, body: (await res.json()) as Record<string, unknown> };
 }
 
 describe('problemHandler', () => {
@@ -61,7 +61,7 @@ describe('problemHandler', () => {
     const { status, body } = await problem('/zod');
     expect(status).toBe(400);
     expect(body).toMatchObject({ type: 'about:blank', title: 'Bad Request', status: 400 });
-    expect(body.detail).toContain('name');
+    expect(body.detail).toEqual(expect.stringContaining('name'));
   });
 
   it('answers 400 for a malformed JSON body', async () => {
