@@ -40,7 +40,11 @@ Decisions recorded as ADRs: `docs/adr/0011-jwt-validation-and-venue-manager-role
    - Incoming `EventCancelled` (durable topic exchange `events`, routing key `EventCancelled`, durable queue `places.event-cancelled` + DLQ `places.event-cancelled.dlq`): strictly validate envelope (`messageId`, `type === "EventCancelled"`, `occurredAt`, `schemaVersion >= 1`, `payload.eventId`), ignore unknown extra fields (`reason`, `reservationId`) per Robustness principle, NACK without requeue to DLQ on invalid JSON/schema, and keep `handleEventCancelled` idempotent via its atomic `DELETE` (logging `messageId`; no `processed_messages` table needed).
 7. **Keep `firstDay` and `lastDay` in `BookingConfirmed.payload`.** Confirmed verbally with Group 3 that they are already using `lastDay`; no `endDate` alias needed.
 8. **Treat Group 1 (`Reviews`) as an optional, gracefully degraded dependency.** Confirm `GET /api/v1/ratings/venues` (`[{ venueId, average, count, stampedAt }]`, RFC 9110 `Date` header, `X-Service-Name: places` without user JWT) and ask for their timeline, while keeping Delivery 2 integration points (G1/G2/G3) independent of Group 1 being live.
-9. **Updated contracts and outbound drafts.** Updated `GLOSSARY.md` and `openapi.yaml` (Redocly lint passing), recorded `ADR-0011` and superseded `ADR-0008`, and drafted outbound messages for Groups 1–4 in `docs/groups/drafts/`.
+9. **Updated contracts and outbound drafts.** Updated `GLOSSARY.md` and `openapi.yaml` (Redocly lint passing), recorded `ADR-0011` and superseded `ADR-0008`, and drafted outbound messages for Groups 1–4. They were sent the same day (see Since the session).
+
+## Since the session
+
+- 2026-12-09, the four messages went out as files over WhatsApp: `docs/groups/2026-12-09-g5-to-g1.md`, `docs/groups/2026-12-09-g5-to-g2.md`, `docs/groups/2026-12-09-g5-to-g3.md`, and `docs/groups/2026-12-09-g5-to-g4.md`. They went out before the report changed, which `docs/groups/drafts/README.md` allows because this record lists those edits under "For the report".
 
 ## For the report
 
