@@ -40,6 +40,7 @@ describe('EUR amounts', () => {
   });
 
   it('rejects an amount over NUMERIC(12, 2)', () => {
+    expect(() => parseAmount('10000000000.00')).toThrow(/NUMERIC/);
     expect(() => bookingAmount(2, '9999999999.99')).toThrow(/NUMERIC/);
   });
 });
