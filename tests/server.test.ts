@@ -1,5 +1,6 @@
 import type { AddressInfo } from 'node:net';
 import { PostgreSqlContainer, type StartedPostgreSqlContainer } from '@testcontainers/postgresql';
+import { Router } from 'express';
 import { exportSPKI, generateKeyPair } from 'jose';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { start } from '../src/server.js';
@@ -16,7 +17,11 @@ beforeAll(async () => {
     publicPort: 0,
     internalPort: 0,
     jwt: { issuer: 'https://auth.example.test', audience: 'dcn-event-platform', publicKeyPem: await exportSPKI(publicKey) },
-  });
+  }, (pool) => ({
+    venues: Router().get('/ping', async (_req, res) => {
+      res.json((await pool.query('SELECT 1 AS one')).rows[0]);
+    }),
+  }));
 }, 120_000);
 
 afterAll(async () => {
@@ -36,5 +41,11 @@ describe('start', () => {
     expect((await fetch(`${base(running.internal)}/health/live`)).status).toBe(200);
     expect((await fetch(`${base(running.public)}/health/live`)).status).toBe(404);
     expect((await fetch(`${base(running.public)}/venues`)).status).toBe(401);
+  });
+
+  it('mounts the routers the routes factory builds from the pool', async () => {
+    const res = await fetch(`${base(running.internal)}/venues/ping`, { headers: { 'x-service-name': 'events' } });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ one: 1 });
   });
 });
