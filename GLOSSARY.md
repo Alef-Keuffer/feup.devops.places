@@ -21,7 +21,7 @@ A user who organises Events and books Venues for them.
 _Avoid_: Organiser, client
 
 **Venue Manager**:
-The user who submitted a Venue, and the only one allowed to change it and its Rooms; a user is the Venue Manager of each Venue they submitted and of no other, and may also be a Promoter.
+A user authorized to submit Venues to the platform; for any given Venue, the Venue Manager who submitted it is the only one allowed to change it, its Rooms and its Bookings, and may also be a Promoter.
 _Avoid_: Owner, landlord, admin
 
 **Listed**:

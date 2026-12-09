@@ -11,21 +11,31 @@ info:
 
     ## Identity
 
-    Users reach Places only through the Gateway (G4). The Gateway checks the
-    user's token and forwards the request with the user's id in `X-User-Id`.
-    Places takes no roles.
+    Users reach Places through the Gateway (G4), which validates each RS256
+    JWT (`aud: "dcn-event-platform"`) at the edge and forwards the request
+    with `Authorization: Bearer <jwt>`. Places validates the JWT directly
+    against Group 4's JWKS (`/.well-known/jwks.json`), checking signature,
+    `iss`, `aud` and `exp`, and reads the caller's immutable UUID from `sub`
+    and their roles (`client`, `promoter`, `venue-manager`, `admin`) from
+    `roles`, ignoring untrusted `X-User-Id` and `X-User-Roles` headers.
 
-    Events (G2) and Tickets (G3) call Places directly on the platform's
+    Read operations on Venues accept any authenticated role. Submitting a
+    Venue requires the `venue-manager` role. Mutating a Venue, listing its
+    Bookings, or cancelling a Booking at a Venue requires both the
+    `venue-manager` role and ownership (`sub === venueManagerId`). The
+    `admin` role carries no special privileges in Places.
+
+    Events (G2) and Tickets (G3) call Places directly on the private internal
     network and name themselves in `X-Service-Name`: `events` or `tickets`.
-    Places trusts these headers because only the Gateway and the platform's
-    services can reach it, and it relies on the Gateway to remove both
-    headers from whatever a user sends. A request needs `X-User-Id` or
-    `X-Service-Name`; Places rejects any other with 401.
+    The public Gateway-facing ingress exposes only `/venues` and `/venues/*`
+    and accepts only Bearer JWTs (rejecting `X-Service-Name` and returning
+    404 on `/bookings/*`). A request with neither a valid Bearer JWT nor (on
+    the internal listener) `X-Service-Name` is rejected with 401.
 
-    Each operation's `security` says who may call it: a user or a named
-    service. Where the caller must also be the Venue's Venue Manager, the
-    operation says so; Places checks the caller's id against the Venue's
-    `venueManagerId` and answers 403 if they differ.
+    Each operation's `security` says who may call it: an authenticated user
+    or a named service. Where the caller must hold `venue-manager` or also be
+    the Venue's Venue Manager, the operation says so; Places answers 403 when
+    the role or ownership check fails.
 
     ## Conventions
 
@@ -57,9 +67,9 @@ paths:
         Returns the Listed Venues that match every filter given. Unlisted
         Venues are never returned.
 
-        **Access:** any user, or Events.
+        **Access:** any authenticated user, or Events.
       security:
-        - userId: []
+        - bearerAuth: []
         - service: [events]
       parameters:
         - name: from
@@ -134,9 +144,9 @@ paths:
         Creates a Venue, Listed at once, with the caller as its Venue
         Manager. The Venue Manager can't be changed later.
 
-        **Access:** any user.
+        **Access:** a user with the `venue-manager` role.
       security:
-        - userId: []
+        - bearerAuth: []
       requestBody:
         required: true
         content:
@@ -168,9 +178,9 @@ paths:
         Venue's name and address, and Events to read a Venue when it books,
         publishes or shows an Event.
 
-        **Access:** any user, Events, or Tickets.
+        **Access:** any authenticated user, Events, or Tickets.
       security:
-        - userId: []
+        - bearerAuth: []
         - service: [events, tickets]
       responses:
         '200':
@@ -195,9 +205,9 @@ paths:
         replaced whole. A new `pricePerDay` applies only to Bookings created
         from now on.
 
-        **Access:** the Venue's Venue Manager.
+        **Access:** a user with the `venue-manager` role who is the Venue's Venue Manager.
       security:
-        - userId: []
+        - bearerAuth: []
       requestBody:
         required: true
         content:
@@ -223,9 +233,9 @@ paths:
         Removes the Venue with its Rooms, its Rating and its Bookings, which
         must all have ended.
 
-        **Access:** the Venue's Venue Manager.
+        **Access:** a user with the `venue-manager` role who is the Venue's Venue Manager.
       security:
-        - userId: []
+        - bearerAuth: []
       responses:
         '204':
           description: The Venue was removed.
@@ -258,9 +268,9 @@ paths:
         Takes a Listed Venue out of search. It accepts no new Bookings, and
         its existing Bookings stand.
 
-        **Access:** the Venue's Venue Manager.
+        **Access:** a user with the `venue-manager` role who is the Venue's Venue Manager.
       security:
-        - userId: []
+        - bearerAuth: []
       responses:
         '204':
           description: The Venue is Unlisted.
@@ -291,9 +301,9 @@ paths:
         Puts an Unlisted Venue back in search, accepting Booking requests
         again.
 
-        **Access:** the Venue's Venue Manager.
+        **Access:** a user with the `venue-manager` role who is the Venue's Venue Manager.
       security:
-        - userId: []
+        - bearerAuth: []
       responses:
         '204':
           description: The Venue is Listed.
@@ -325,9 +335,9 @@ paths:
         `firstDay` to `lastDay`, both included, and which of those days are
         taken.
 
-        **Access:** any user.
+        **Access:** any authenticated user.
       security:
-        - userId: []
+        - bearerAuth: []
       parameters:
         - name: firstDay
           in: query
@@ -365,9 +375,9 @@ paths:
       description: |
         Returns every Booking of the Venue, including those that have ended.
 
-        **Access:** the Venue's Venue Manager.
+        **Access:** a user with the `venue-manager` role who is the Venue's Venue Manager.
       security:
-        - userId: []
+        - bearerAuth: []
       responses:
         '200':
           description: The Venue's Bookings.
@@ -558,9 +568,9 @@ paths:
         publishes *Booking cancelled*, saying that the Venue Manager
         cancelled it, with the reason if one was given.
 
-        **Access:** the Venue's Venue Manager.
+        **Access:** a user with the `venue-manager` role who is the Venue's Venue Manager.
       security:
-        - userId: []
+        - bearerAuth: []
       parameters:
         - $ref: '#/components/parameters/Reason'
       responses:
@@ -582,16 +592,24 @@ paths:
           $ref: '#/components/responses/BookingEnded'
 components:
   securitySchemes:
-    userId:
-      type: apiKey
-      in: header
-      name: X-User-Id
-      description: The user's id, a UUID, set by the Gateway.
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: >-
+        RS256 JWT issued by Users (G4) (`aud: "dcn-event-platform"`), verified
+        at both the Gateway and Places against G4's JWKS at
+        `/.well-known/jwks.json`. Carries the user's immutable UUID in `sub`
+        and comma-separated roles (`client`, `promoter`, `venue-manager`,
+        `admin`) in `roles`.
     service:
       type: apiKey
       in: header
       name: X-Service-Name
-      description: The calling service, `events` or `tickets`, set by that service.
+      description: >-
+        The calling service, `events` or `tickets`, set by that service.
+        Accepted only on the private internal network listener, never on the
+        public Gateway-facing ingress.
   parameters:
     VenueId:
       name: venueId
@@ -622,15 +640,17 @@ components:
           schema:
             $ref: '#/components/schemas/Problem'
     Unauthenticated:
-      description: The request names neither a user nor a service.
+      description: >-
+        The request carries no valid Bearer JWT (and, on the internal
+        listener, no `X-Service-Name`).
       content:
         application/problem+json:
           schema:
             $ref: '#/components/schemas/Problem'
     Forbidden:
       description: >-
-        The caller may not call this operation, or isn't the Venue's Venue
-        Manager.
+        The caller lacks the `venue-manager` role, isn't the Venue's Venue
+        Manager, or isn't allowed to call this operation.
       content:
         application/problem+json:
           schema:
@@ -809,8 +829,8 @@ components:
           type: string
           format: uuid
           description: >-
-            The Event's Promoter, by user id: the value the Gateway forwards
-            as `X-User-Id` when that Promoter calls.
+            The Event's Promoter, by user id: the immutable UUID in the `sub`
+            claim of the JWT issued by Users (G4).
         venueId:
           type: string
           format: uuid
