@@ -1,0 +1,124 @@
+import type { Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { Router, type Express } from 'express';
+import { exportSPKI, generateKeyPair, SignJWT } from 'jose';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { createApps } from '../src/app.js';
+import { requireRole } from '../src/auth/index.js';
+
+const issuer = 'https://auth.example.test';
+const audience = 'dcn-event-platform';
+const userId = '6f1c2b8e-3d4a-4f5b-9c6d-7e8f9a0b1c2d';
+
+let privateKey: CryptoKey;
+const servers: Server[] = [];
+let publicBase: string;
+let internalBase: string;
+
+async function listen(app: Express) {
+  const server = await new Promise<Server>((resolve) => {
+    const s = app.listen(0, () => resolve(s));
+  });
+  servers.push(server);
+  return `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+}
+
+// Stand-in for the routers Tracks B and C mount.
+const whoami = Router()
+  .get('/', (req, res) => res.json({ user: req.user ?? null, service: req.headers['x-service-name'] ?? null }))
+  .post('/managed', requireRole('venue-manager'), (_req, res) => res.status(201).end());
+
+beforeAll(async () => {
+  const keys = await generateKeyPair('RS256');
+  privateKey = keys.privateKey;
+  const apps = createApps({
+    jwt: { issuer, audience, publicKeyPem: await exportSPKI(keys.publicKey) },
+    venues: whoami,
+    bookings: whoami,
+  });
+  publicBase = await listen(apps.public);
+  internalBase = await listen(apps.internal);
+});
+
+afterAll(() => Promise.all(servers.map((s) => new Promise((resolve) => s.close(resolve)))));
+
+async function bearer(roles = 'client') {
+  const now = Math.floor(Date.now() / 1000);
+  const jwt = await new SignJWT({ sub: userId, iss: issuer, aud: audience, exp: now + 3600, roles })
+    .setProtectedHeader({ alg: 'RS256' })
+    .sign(privateKey);
+  return `Bearer ${jwt}`;
+}
+
+describe('public listener', () => {
+  it('serves /venues to a valid Bearer JWT', async () => {
+    const res = await fetch(`${publicBase}/venues`, { headers: { authorization: await bearer() } });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ user: { id: userId, roles: ['client'] }, service: null });
+  });
+
+  it('answers 401 without a Bearer JWT', async () => {
+    const res = await fetch(`${publicBase}/venues`);
+    expect(res.status).toBe(401);
+    expect(res.headers.get('content-type')).toMatch(/^application\/problem\+json/);
+  });
+
+  it('rejects X-Service-Name with 401, even beside a valid Bearer JWT', async () => {
+    for (const headers of [
+      { 'x-service-name': 'events' },
+      { 'x-service-name': 'events', authorization: await bearer() },
+    ]) {
+      const res = await fetch(`${publicBase}/venues`, { headers });
+      expect(res.status).toBe(401);
+    }
+  });
+
+  it('answers 403 when the role check fails', async () => {
+    const res = await fetch(`${publicBase}/venues/managed`, {
+      method: 'POST',
+      headers: { authorization: await bearer('client') },
+    });
+    expect(res.status).toBe(403);
+    expect(await res.json()).toMatchObject({ type: 'about:blank', status: 403 });
+  });
+
+  it.each(['/bookings', '/bookings/x', '/health/live', '/health/ready', '/metrics'])(
+    'answers 404 on %s, even to a valid caller',
+    async (path) => {
+      const res = await fetch(publicBase + path, { headers: { authorization: await bearer() } });
+      expect(res.status).toBe(404);
+      expect(await res.json()).toEqual({ type: 'about:blank', title: 'Not Found', status: 404 });
+    },
+  );
+});
+
+describe('internal listener', () => {
+  it.each(['events', 'tickets'])('accepts X-Service-Name: %s on /venues and /bookings', async (name) => {
+    for (const path of ['/venues', '/bookings']) {
+      const res = await fetch(internalBase + path, { headers: { 'x-service-name': name } });
+      expect(res.status).toBe(200);
+      expect(await res.json()).toEqual({ user: null, service: name });
+    }
+  });
+
+  it('answers 403 to an unknown X-Service-Name', async () => {
+    const res = await fetch(`${internalBase}/bookings`, { headers: { 'x-service-name': 'reviews' } });
+    expect(res.status).toBe(403);
+  });
+
+  it('accepts a Bearer JWT', async () => {
+    const res = await fetch(`${internalBase}/bookings`, { headers: { authorization: await bearer() } });
+    expect(res.status).toBe(200);
+    expect((await res.json()).user.id).toBe(userId);
+  });
+
+  it('answers 401 with neither X-Service-Name nor a Bearer JWT', async () => {
+    const res = await fetch(`${internalBase}/venues`);
+    expect(res.status).toBe(401);
+  });
+
+  it.each(['/health/live', '/health/ready', '/metrics'])('exposes the %s placeholder unauthenticated', async (path) => {
+    const res = await fetch(internalBase + path);
+    expect(res.status).toBe(200);
+  });
+});
