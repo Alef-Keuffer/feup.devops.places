@@ -1,0 +1,36 @@
+# Mirrors all branches and tags from Alef-Keuffer/feup.devops.places to the course organization repository.
+name: Mirror to FEUP-DevOps-26-27
+
+on:
+  push:
+  delete:
+  workflow_dispatch:
+
+concurrency:
+  group: org-mirror
+  cancel-in-progress: false
+
+jobs:
+  mirror:
+    if: github.repository == 'Alef-Keuffer/feup.devops.places'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - name: Mirror branches and tags to FEUP-DevOps-26-27/feup.devops.places
+        env:
+          ORG_MIRROR_TOKEN: ${{ secrets.ORG_MIRROR_TOKEN }}
+        run: |
+          if [ -z "$ORG_MIRROR_TOKEN" ]; then
+            echo "::error::ORG_MIRROR_TOKEN secret is not set"
+            exit 1
+          fi
+          source_auth=$(printf 'x-access-token:%s' "${{ github.token }}" | base64 -w0)
+          target_auth=$(printf 'x-access-token:%s' "$ORG_MIRROR_TOKEN" | base64 -w0)
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${source_auth}" \
+            clone --bare "https://github.com/${{ github.repository }}.git" mirror.git
+          cd mirror.git
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${target_auth}" \
+            push --prune "https://github.com/FEUP-DevOps-26-27/feup.devops.places.git" \
+            '+refs/heads/*:refs/heads/*' \
+            '+refs/tags/*:refs/tags/*'
