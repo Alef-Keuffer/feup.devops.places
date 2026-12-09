@@ -1,2 +1,6 @@
 .DS_Store
 /report/*.pdf
+.env
+node_modules/
+dist/
+coverage/
