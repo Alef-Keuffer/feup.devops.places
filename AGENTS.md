@@ -12,6 +12,10 @@ Default five-role vocabulary (`needs-triage`, `needs-info`, `ready-for-agent`, `
 
 Single-context: one `GLOSSARY.md` and `docs/adr/` at the repo root. See `docs/agents/domain.md`.
 
+### Coding standards & AI workflow
+
+Code, SQL, auth, messaging, observability, and testing standards live in `CODING_STANDARDS.md`. Team workflow and `mattpocock/skills` setup live in `CONTRIBUTING.md`.
+
 ### Group replies
 
 To record a reply from another group, or to cut tickets for the report, follow `docs/agents/group-replies.md`.
