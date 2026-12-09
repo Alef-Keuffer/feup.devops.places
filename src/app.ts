@@ -29,11 +29,13 @@ function finish(app: Express): Express {
 /**
  * Builds the two listeners' apps (ADR-0011). The public app (`:3000`) serves only `/venues*` to RS256
  * Bearer JWTs and rejects `X-Service-Name`; the internal app (`:3001`) also serves `/bookings*` and the
- * operational endpoints, and accepts `X-Service-Name: events | tickets` or a Bearer JWT.
+ * operational endpoints, and accepts a Bearer JWT or `X-Service-Name` (`events` anywhere, `tickets` on `/venues*` only).
  */
 export function createApps({ jwt, ...routes }: { jwt: Config['jwt'] } & Routes): { public: Express; internal: Express } {
   const bearer = authenticate(jwt);
-  const service = requireService('events', 'tickets');
+  // ADR-0011: `tickets` may only call `GET /venues/{venueId}`, so `/bookings*` admits `events` alone.
+  const venuesService = requireService('events', 'tickets');
+  const bookingsService = requireService('events');
   const venues = routes.venues ?? Router();
   const bookings = routes.bookings ?? Router();
 
@@ -43,16 +45,18 @@ export function createApps({ jwt, ...routes }: { jwt: Config['jwt'] } & Routes):
     }
     next();
   };
-  const bearerOrService: RequestHandler = (req, res, next) =>
-    req.headers['x-service-name'] !== undefined ? service(req, res, next) : bearer(req, res, next);
+  const bearerOrService =
+    (service: RequestHandler): RequestHandler =>
+    (req, res, next) =>
+      req.headers['x-service-name'] !== undefined ? service(req, res, next) : bearer(req, res, next);
 
   const publicApp = express();
   publicApp.use('/venues', rejectServiceName, bearer, express.json(), venues);
 
   const internalApp = express();
   internalApp.use(routes.operational ?? placeholderOperational());
-  internalApp.use('/venues', bearerOrService, express.json(), venues);
-  internalApp.use('/bookings', bearerOrService, express.json(), bookings);
+  internalApp.use('/venues', bearerOrService(venuesService), express.json(), venues);
+  internalApp.use('/bookings', bearerOrService(bookingsService), express.json(), bookings);
 
   return { public: finish(publicApp), internal: finish(internalApp) };
 }

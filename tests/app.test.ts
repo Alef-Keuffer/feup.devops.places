@@ -61,6 +61,7 @@ describe('public listener', () => {
     const res = await fetch(`${publicBase}/venues`);
     expect(res.status).toBe(401);
     expect(res.headers.get('content-type')).toMatch(/^application\/problem\+json/);
+    expect(await res.json()).toEqual({ type: 'about:blank', title: 'Unauthorized', status: 401, detail: 'Missing Bearer token' });
   });
 
   it('rejects X-Service-Name with 401, even beside a valid Bearer JWT', async () => {
@@ -70,6 +71,8 @@ describe('public listener', () => {
     ]) {
       const res = await fetch(`${publicBase}/venues`, { headers });
       expect(res.status).toBe(401);
+      expect(res.headers.get('content-type')).toMatch(/^application\/problem\+json/);
+      expect(await res.json()).toMatchObject({ type: 'about:blank', title: 'Unauthorized', status: 401 });
     }
   });
 
@@ -93,12 +96,21 @@ describe('public listener', () => {
 });
 
 describe('internal listener', () => {
-  it.each(['events', 'tickets'])('accepts X-Service-Name: %s on /venues and /bookings', async (name) => {
-    for (const path of ['/venues', '/bookings']) {
-      const res = await fetch(internalBase + path, { headers: { 'x-service-name': name } });
-      expect(res.status).toBe(200);
-      expect(await res.json()).toEqual({ user: null, service: name });
-    }
+  it.each([
+    ['events', '/venues'],
+    ['events', '/bookings'],
+    ['tickets', '/venues'],
+  ])('accepts X-Service-Name: %s on %s', async (name, path) => {
+    const res = await fetch(internalBase + path, { headers: { 'x-service-name': name } });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ user: null, service: name });
+  });
+
+  it('answers 403 to X-Service-Name: tickets on /bookings (ADR-0011)', async () => {
+    const res = await fetch(`${internalBase}/bookings`, { headers: { 'x-service-name': 'tickets' } });
+    expect(res.status).toBe(403);
+    expect(res.headers.get('content-type')).toMatch(/^application\/problem\+json/);
+    expect(await res.json()).toMatchObject({ type: 'about:blank', title: 'Forbidden', status: 403 });
   });
 
   it('answers 403 to an unknown X-Service-Name', async () => {
@@ -115,6 +127,8 @@ describe('internal listener', () => {
   it('answers 401 with neither X-Service-Name nor a Bearer JWT', async () => {
     const res = await fetch(`${internalBase}/venues`);
     expect(res.status).toBe(401);
+    expect(res.headers.get('content-type')).toMatch(/^application\/problem\+json/);
+    expect(await res.json()).toEqual({ type: 'about:blank', title: 'Unauthorized', status: 401, detail: 'Missing Bearer token' });
   });
 
   it.each(['/health/live', '/health/ready', '/metrics'])('exposes the %s placeholder unauthenticated', async (path) => {
