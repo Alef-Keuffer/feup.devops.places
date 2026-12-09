@@ -73,6 +73,7 @@ describe('booking constraints', () => {
     await insertBooking(await insertVenue(), '[2027-03-01,2027-03-02)', eventId);
     await expect(insertBooking(await insertVenue(), '[2027-03-01,2027-03-02)', eventId)).rejects.toMatchObject({
       code: '23505',
+      constraint: 'booking_event_id_key',
     });
   });
 

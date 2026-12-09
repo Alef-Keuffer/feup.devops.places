@@ -4,7 +4,7 @@ import { withTransaction } from './pool.js';
 
 // Resolves to the repo's migrations/ from both src/db/ and dist/db/.
 const MIGRATIONS_DIR = new URL('../../migrations/', import.meta.url);
-const LOCK = "hashtext('places_migrations')";
+const LOCK_NAME = 'places_migrations';
 
 /**
  * Applies, in name order, each `.sql` file in `migrations/` that `schema_migrations` does not list yet.
@@ -13,7 +13,7 @@ const LOCK = "hashtext('places_migrations')";
 export async function migrate(pool: pg.Pool, dir: URL = MIGRATIONS_DIR): Promise<void> {
   const lock = await pool.connect();
   try {
-    await lock.query(`SELECT pg_advisory_lock(${LOCK})`);
+    await lock.query('SELECT pg_advisory_lock(hashtext($1))', [LOCK_NAME]);
     await lock.query(
       'CREATE TABLE IF NOT EXISTS schema_migrations (version TEXT PRIMARY KEY, applied_at TIMESTAMPTZ NOT NULL DEFAULT now())',
     );
