@@ -7,6 +7,8 @@ Group 5's work on the Places subsystem of the Event Management system (DevOps an
 - `openapi.yaml`: Places' REST API. Check it with `npx @redocly/cli lint openapi.yaml`; the report's appendix includes it as it is.
 - `docs/adr/`: architecture decisions and their reasons.
 - `docs/grilling/`: the decision records the ADRs and tickets come from.
+- `CONTRIBUTING.md`: Delivery 2 workflow and `mattpocock/skills` setup for coding agents.
+- `CODING_STANDARDS.md`: engineering standards checked during `/code-review`.
 
 ## Build the report
 
