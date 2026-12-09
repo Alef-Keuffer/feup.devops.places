@@ -31,3 +31,4 @@ Places validates user tokens directly using Group 4's RS256 JWKS endpoint (`/.we
 - Places caches Group 4's JWKS keys in memory (refreshing on unknown `kid` with rate limiting), so request authentication does not make a network call to Users on every request. Automated tests sign real RS256 JWTs with a local test RSA keypair rather than disabling verification.
 - Delivery 1 open points **L11** (immutable UUID `sub`, signed JWT) and **L12** (Gateway header sanitization and `/bookings/*` blocking) are settled.
 - `GLOSSARY.md` (`Venue Manager`), `openapi.yaml` (`bearerAuth` + `service`), and the Delivery 2 report (requirements, operations, endpoints table, Identity and access, threat/mitigation table) are updated accordingly.
+- On 2026-12-09 G2 confirmed that the internal listener still accepting `X-Service-Name: events` leaves their client as it is (`docs/groups/2026-12-09-g2-to-g5.md`).
