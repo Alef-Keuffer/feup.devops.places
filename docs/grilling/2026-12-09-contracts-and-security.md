@@ -45,6 +45,7 @@ Decisions recorded as ADRs: `docs/adr/0011-jwt-validation-and-venue-manager-role
 ## Since the session
 
 - 2026-12-09, the four messages went out as files over WhatsApp: `docs/groups/2026-12-09-g5-to-g1.md`, `docs/groups/2026-12-09-g5-to-g2.md`, `docs/groups/2026-12-09-g5-to-g3.md`, and `docs/groups/2026-12-09-g5-to-g4.md`. They went out before the report changed, which `docs/groups/drafts/README.md` allows because this record lists those edits under "For the report".
+- 2026-12-09, G1 (`docs/groups/2026-12-09-g1-to-g5.md`) answered question 1 of `docs/groups/2026-12-09-g5-to-g1.md`, over WhatsApp. `GET /api/v1/ratings/venues` is a read, so Places may call it directly with no user token, and `X-Service-Name: places` is enough. G1 treats that header as informational and does not authenticate on it. Places still sends the header; that acceptance is not a check, unlike the way Places authorizes `events` and `tickets` (ADR-0011). G1 keeps uvicorn's default `Date` and will not strip it, so the clearing rule in ADR-0002 stands on their confirmation as well as RFC 9110. Question 2, when the endpoint and a Docker/Compose setup or hosted URL will be live, stays open, and Reviews stays an optional dependency (decision 8). `GLOSSARY.md` is unchanged. ADR-0002's consequences now record both confirmations.
 
 ## For the report
 
@@ -64,3 +65,7 @@ Edits to apply in the Delivery 2 report:
   - Note that the outbox row generates `messageId` once so retries reuse the same id, while Places keeps idempotent `DELETE` handling for `EventCancelled`.
 - **Open points:**
   - Mark **L11** (immutable UUID `sub`, signed RS256 JWT) and **L12** (Gateway header sanitization and `/bookings/*` blocking) as resolved by Group 4's live stack and ADR-0011.
+- **Messaging (Ratings refresh) and Open points (L13):**
+  - On the `refreshRatings` passage, and on the sentence that G1 accepts the direct read (flow 5, L13): `GET /api/v1/ratings/venues` needs no user token; `X-Service-Name: places` is enough and informational, because Reviews does not authenticate on it; Reviews keeps uvicorn's default `Date` and will not strip it (`docs/groups/2026-12-09-g1-to-g5.md`). The clearing rule (FR-34) can cite that confirmation next to RFC 9110.
+  - Leave open when that endpoint, and a Docker/Compose setup or hosted URL, will be live for Delivery 2.
+  - `openapi.yaml` needs no edit. It does not describe Reviews' API.
