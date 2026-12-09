@@ -14,6 +14,7 @@ export class ForbiddenError extends Error {
   readonly status = 403;
 }
 
+// `client` and `admin` are Group 4's token values, not Places domain terms (GLOSSARY Avoid list).
 export type Role = 'client' | 'promoter' | 'venue-manager' | 'admin';
 export type ServiceName = 'events' | 'tickets';
 
