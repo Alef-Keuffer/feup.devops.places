@@ -190,3 +190,108 @@ describe('POST /venues (submitVenue)', () => {
     expect(await res.json()).toMatchObject({ type: 'about:blank', title: 'Bad Request', status: 400 });
   });
 });
+
+describe('PATCH /venues/{venueId} (updateVenue)', () => {
+  async function venueAt(id: string) {
+    const res = await call('GET', `/venues/${id}`, await bearer('client'));
+    return res.json();
+  }
+
+  it('changes only the given properties and answers 204', async () => {
+    const id = await submitVenue();
+    const res = await call('PATCH', `/venues/${id}`, await bearer('venue-manager'), {
+      name: 'Coliseu Porto Ageas',
+      pricePerDay: '950.50',
+      address: { street: 'Rua de Passos Manuel 137', postalCode: '4000-385', city: 'Vila Nova de Gaia' },
+    });
+    expect(res.status).toBe(204);
+    expect(await res.text()).toBe('');
+    expect(await venueAt(id)).toEqual({
+      ...submission,
+      id,
+      venueManagerId,
+      listed: true,
+      roomCount: 2,
+      name: 'Coliseu Porto Ageas',
+      pricePerDay: '950.50',
+      address: { street: 'Rua de Passos Manuel 137', postalCode: '4000-385', city: 'Vila Nova de Gaia' },
+    });
+  });
+
+  it('replaces images, equipment and rooms whole', async () => {
+    const id = await submitVenue();
+    const changes = {
+      images: ['https://img.example.test/new.jpg', 'https://img.example.test/new2.jpg'],
+      equipment: [],
+      rooms: [{ name: 'Palco', capacity: 50, area: 40, layoutImage: 'https://img.example.test/palco.png' }],
+    };
+    const res = await call('PATCH', `/venues/${id}`, await bearer('venue-manager'), changes);
+    expect(res.status).toBe(204);
+    expect(await venueAt(id)).toMatchObject({ ...changes, roomCount: 1 });
+  });
+
+  it('changes every detail at once', async () => {
+    const id = await submitVenue();
+    const all = {
+      name: 'Pavilhão Rosa Mota',
+      address: { street: 'Rua de Dom Manuel II', postalCode: '4050-346', city: 'Porto' },
+      coordinates: { latitude: 41.148, longitude: -8.625 },
+      capacity: 8000,
+      area: 4000,
+      pricePerDay: '2500.00',
+      type: 'pavilion',
+      images: [],
+      equipment: [{ item: 'stage', quantity: 1 }],
+      rooms: [],
+    };
+    const res = await call('PATCH', `/venues/${id}`, await bearer('venue-manager'), all);
+    expect(res.status).toBe(204);
+    expect(await venueAt(id)).toEqual({ ...all, id, venueManagerId, listed: true, roomCount: 0 });
+  });
+
+  it('answers 401 without a Bearer JWT', async () => {
+    const id = await submitVenue();
+    const res = await call('PATCH', `/venues/${id}`, undefined, { name: 'X' });
+    expect(res.status).toBe(401);
+    expect(await res.json()).toMatchObject({ type: 'about:blank', status: 401 });
+  });
+
+  it('answers 403 to the Venue Manager without the venue-manager role', async () => {
+    const id = await submitVenue();
+    const res = await call('PATCH', `/venues/${id}`, await bearer('client,promoter'), { name: 'X' });
+    expect(res.status).toBe(403);
+    expect(await res.json()).toMatchObject({ type: 'about:blank', title: 'Forbidden', status: 403 });
+    expect(await venueAt(id)).toMatchObject({ name: submission.name });
+  });
+
+  it("answers 403 to a venue-manager who isn't the Venue's Venue Manager", async () => {
+    const id = await submitVenue();
+    const res = await call('PATCH', `/venues/${id}`, await bearer('venue-manager', otherVenueManagerId), { name: 'X' });
+    expect(res.status).toBe(403);
+    expect(res.headers.get('content-type')).toMatch(/^application\/problem\+json/);
+    expect(await res.json()).toMatchObject({ type: 'about:blank', title: 'Forbidden', status: 403 });
+    expect(await venueAt(id)).toMatchObject({ name: submission.name });
+  });
+
+  it.each([randomUUID(), 'not-a-uuid'])('answers 404 when no Venue has the id %s', async (id) => {
+    const res = await call('PATCH', `/venues/${id}`, await bearer('venue-manager'), { name: 'X' });
+    expect(res.status).toBe(404);
+    expect(await res.json()).toMatchObject({ type: 'about:blank', title: 'Not Found', status: 404 });
+  });
+
+  it.each<[string, unknown]>([
+    ['an unknown property', { name: 'X', listed: false }],
+    ['only an unknown property', { venueManagerId: otherVenueManagerId }],
+    ['no properties', {}],
+    ['a bad Amount', { pricePerDay: '1.5' }],
+    ['an address missing its city', { address: { street: 'Rua A', postalCode: '4000-001' } }],
+    ['a null detail', { name: null }],
+  ])('answers 400 to %s and leaves the Venue unchanged', async (_, body) => {
+    const id = await submitVenue();
+    const res = await call('PATCH', `/venues/${id}`, await bearer('venue-manager'), body);
+    expect(res.status).toBe(400);
+    expect(res.headers.get('content-type')).toMatch(/^application\/problem\+json/);
+    expect(await res.json()).toMatchObject({ type: 'about:blank', title: 'Bad Request', status: 400 });
+    expect(await venueAt(id)).toEqual({ ...submission, id, venueManagerId, listed: true, roomCount: 2 });
+  });
+});
