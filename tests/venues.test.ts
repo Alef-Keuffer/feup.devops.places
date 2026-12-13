@@ -181,6 +181,7 @@ describe('POST /venues (submitVenue)', () => {
     ['an unknown VenueType', { ...submission, type: 'hall' }],
     ['a Room without a layoutImage', { ...submission, rooms: [{ name: 'A', capacity: 1, area: 1 }] }],
     ['a capacity below 1', { ...submission, capacity: 0 }],
+    ['a capacity past INTEGER', { ...submission, capacity: 2 ** 31 }],
     ['a latitude out of range', { ...submission, coordinates: { latitude: 91, longitude: 0 } }],
     ['no body', undefined],
   ])('answers 400 to %s', async (_, body) => {
