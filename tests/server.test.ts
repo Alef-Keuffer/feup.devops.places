@@ -17,6 +17,7 @@ beforeAll(async () => {
     publicPort: 0,
     internalPort: 0,
     jwt: { issuer: 'https://auth.example.test', audience: 'dcn-event-platform', publicKeyPem: await exportSPKI(publicKey) },
+    ratingsRefreshIntervalMs: 300_000,
   }, (pool) => ({
     venues: Router().get('/ping', async (_req, res) => {
       res.json((await pool.query('SELECT 1 AS one')).rows[0]);
