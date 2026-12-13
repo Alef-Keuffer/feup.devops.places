@@ -190,76 +190,69 @@ describe('OutboxRelay (PostgreSQL integration)', () => {
   });
 
   it('publishes in seq ASC order, marks sent_at only after confirm, and retries cleanly after failure', async () => {
-    const pub = createTestPublisher(true);
-    const relay = createOutboxRelay({ pool: poolA, publisher: pub.publisher, logger: silentLogger });
+    const booking1 = await seedConfirmedMessage(poolA, 'corr-1');
+    const booking2 = await seedCancelledMessage(poolA, 'corr-2');
+    const booking3 = await seedConfirmedMessage(poolA, null);
 
+    // Succeed on row 1, fail on row 2
+    let calls = 0;
+    const customMessages: RecordedMessage[] = [];
+    const flakyPublisher: OutboxPublisher = {
+      isConnected: () => true,
+      async publishConfirmed(exchange, routingKey, content, options) {
+        calls += 1;
+        if (calls === 2) {
+          throw new Error('simulated broker nack');
+        }
+        customMessages.push({
+          exchange,
+          routingKey,
+          envelope: JSON.parse(content.toString('utf8')) as Record<string, unknown>,
+          options,
+        });
+      },
+    };
+
+    const flakyRelay = createOutboxRelay({ pool: poolA, publisher: flakyPublisher, logger: silentLogger });
     try {
-      const booking1 = await seedConfirmedMessage(poolA, 'corr-1');
-      const booking2 = await seedCancelledMessage(poolA, 'corr-2');
-      const booking3 = await seedConfirmedMessage(poolA, null);
+      const firstTick = await flakyRelay.pollOnce();
+      expect(firstTick).toEqual({ isLeader: true, published: 1, failed: true, pendingCount: 2 });
 
-      // Succeed on row 1, fail on row 2
-      let calls = 0;
-      const customMessages: RecordedMessage[] = [];
-      const flakyPublisher: OutboxPublisher = {
-        isConnected: () => true,
-        async publishConfirmed(exchange, routingKey, content, options) {
-          calls += 1;
-          if (calls === 2) {
-            throw new Error('simulated broker nack');
-          }
-          customMessages.push({
-            exchange,
-            routingKey,
-            envelope: JSON.parse(content.toString('utf8')) as Record<string, unknown>,
-            options,
-          });
-        },
-      };
+      // Verify DB state: only seq 1 has sent_at set; seq 2 and 3 remain unsent
+      const afterFailure = await poolA.query<{ seq: string; sent_at: Date | null }>(
+        'SELECT seq, sent_at FROM outbox ORDER BY seq ASC',
+      );
+      expect(afterFailure.rows[0]?.sent_at).not.toBeNull();
+      expect(afterFailure.rows[1]?.sent_at).toBeNull();
+      expect(afterFailure.rows[2]?.sent_at).toBeNull();
 
-      const flakyRelay = createOutboxRelay({ pool: poolA, publisher: flakyPublisher, logger: silentLogger });
-      try {
-        const firstTick = await flakyRelay.pollOnce();
-        expect(firstTick).toEqual({ isLeader: true, published: 1, failed: true, pendingCount: 2 });
+      // Next tick retries seq 2 and seq 3 in strict seq ASC order
+      const secondTick = await flakyRelay.pollOnce();
+      expect(secondTick).toEqual({ isLeader: true, published: 2, failed: false, pendingCount: 0 });
 
-        // Verify DB state: only seq 1 has sent_at set; seq 2 and 3 remain unsent
-        const afterFailure = await poolA.query<{ seq: string; sent_at: Date | null }>(
-          'SELECT seq, sent_at FROM outbox ORDER BY seq ASC',
-        );
-        expect(afterFailure.rows[0]?.sent_at).not.toBeNull();
-        expect(afterFailure.rows[1]?.sent_at).toBeNull();
-        expect(afterFailure.rows[2]?.sent_at).toBeNull();
+      const afterRecovery = await poolA.query<{ seq: string; sent_at: Date | null }>(
+        'SELECT seq, sent_at FROM outbox ORDER BY seq ASC',
+      );
+      expect(afterRecovery.rows.every((r) => r.sent_at !== null)).toBe(true);
 
-        // Next tick retries seq 2 and seq 3 in strict seq ASC order
-        const secondTick = await flakyRelay.pollOnce();
-        expect(secondTick).toEqual({ isLeader: true, published: 2, failed: false, pendingCount: 0 });
-
-        const afterRecovery = await poolA.query<{ seq: string; sent_at: Date | null }>(
-          'SELECT seq, sent_at FROM outbox ORDER BY seq ASC',
-        );
-        expect(afterRecovery.rows.every((r) => r.sent_at !== null)).toBe(true);
-
-        expect(customMessages.map((m) => (m.envelope.payload as { bookingId: string }).bookingId)).toEqual([
-          booking1,
-          booking2,
-          booking3,
-        ]);
-        expect(customMessages.map((m) => m.routingKey)).toEqual([
-          'BookingConfirmed',
-          'BookingCancelled',
-          'BookingConfirmed',
-        ]);
-        expect(customMessages.every((m) => m.exchange === RABBITMQ_TOPOLOGY.exchanges.places)).toBe(true);
-        // Optional reason omitted when absent on BookingCancelled
-        expect('reason' in (customMessages[1]!.envelope.payload as Record<string, unknown>)).toBe(false);
-        // x-correlation-id propagated when present and omitted when null
-        expect(customMessages[0]?.options.headers).toEqual({ 'x-correlation-id': 'corr-1' });
-        expect(customMessages[2]?.options.headers).toBeUndefined();
-      } finally {
-        await flakyRelay.stop();
-      }
+      expect(customMessages.map((m) => (m.envelope.payload as { bookingId: string }).bookingId)).toEqual([
+        booking1,
+        booking2,
+        booking3,
+      ]);
+      expect(customMessages.map((m) => m.routingKey)).toEqual([
+        'BookingConfirmed',
+        'BookingCancelled',
+        'BookingConfirmed',
+      ]);
+      expect(customMessages.every((m) => m.exchange === RABBITMQ_TOPOLOGY.exchanges.places)).toBe(true);
+      // Optional reason omitted when absent on BookingCancelled
+      expect('reason' in (customMessages[1]!.envelope.payload as Record<string, unknown>)).toBe(false);
+      // x-correlation-id propagated when present and omitted when null
+      expect(customMessages[0]?.options.headers).toEqual({ 'x-correlation-id': 'corr-1' });
+      expect(customMessages[2]?.options.headers).toBeUndefined();
     } finally {
-      await relay.stop();
+      await flakyRelay.stop();
     }
   });
 

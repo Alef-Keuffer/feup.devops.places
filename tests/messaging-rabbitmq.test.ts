@@ -394,4 +394,120 @@ describe('RabbitMQManager', () => {
     expect(attempts).toBe(1);
     await expect(manager.start()).rejects.toThrow(/closed/i);
   });
+
+  it('recovers when a disconnect occurs mid-performConnect() and the reconnect timer fires before cleanup settles', async () => {
+    vi.useFakeTimers();
+
+    let releaseConfirmChannel!: () => void;
+    const confirmChannelReady = new Promise<void>((resolve) => {
+      releaseConfirmChannel = resolve;
+    });
+
+    const firstConn = new FakeConnection();
+    firstConn.createConfirmChannel = async () => {
+      await confirmChannelReady;
+      return firstConn.confirmChannel as unknown as ConfirmChannel;
+    };
+    const secondConn = new FakeConnection();
+
+    let attempts = 0;
+    const { logger } = createMemoryLogger();
+    const manager = new RabbitMQManager({
+      url: 'amqp://localhost:5672',
+      logger,
+      backoff: { random: () => 1 },
+      connect: async () => {
+        attempts += 1;
+        return (attempts === 1 ? firstConn : secondConn) as unknown as ChannelModel;
+      },
+    });
+
+    const startPromise = manager.start();
+    // Let connectFn resolve and attach listeners, then pause inside createConfirmChannel()
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(attempts).toBe(1);
+
+    // Trigger disconnect while attempt 1 is still mid-performConnect()
+    firstConn.emit('close');
+    expect(manager.isConnected()).toBe(false);
+
+    // Fire the scheduled reconnect timer while attempt 1's connectInFlight is still pending
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(attempts).toBe(1);
+
+    // Now let attempt 1 finish cleanup; the queued .finally() must trigger attempt 2
+    releaseConfirmChannel();
+    await startPromise;
+    await vi.waitFor(() => {
+      expect(attempts).toBe(2);
+      expect(manager.isConnected()).toBe(true);
+    });
+    expect(firstConn.closed).toBe(true);
+    expect(manager.getConfirmChannel()).toBe(secondConn.confirmChannel);
+
+    await manager.close();
+  });
+
+  it('handles registerConsumer() failures and stale completions when already connected', async () => {
+    vi.useFakeTimers();
+
+    const connections: FakeConnection[] = [];
+    const { logger } = createMemoryLogger();
+    const manager = new RabbitMQManager({
+      url: 'amqp://localhost:5672',
+      logger,
+      backoff: { random: () => 1 },
+      connect: async () => {
+        const conn = new FakeConnection();
+        connections.push(conn);
+        return conn as unknown as ChannelModel;
+      },
+    });
+
+    await manager.start();
+
+    // If setup throws while connected, the consumer is removed and not retried on reconnect
+    let failingSetupCalls = 0;
+    await expect(
+      manager.registerConsumer(async () => {
+        failingSetupCalls += 1;
+        throw new Error('consume failed');
+      }),
+    ).rejects.toThrow('consume failed');
+    expect(failingSetupCalls).toBe(1);
+
+    // If a disconnect happens while setup is in flight, the stale cleanup runs immediately
+    let releaseSetup!: () => void;
+    const setupGate = new Promise<void>((resolve) => {
+      releaseSetup = resolve;
+    });
+    let staleCleanupCalls = 0;
+    let totalSetupCalls = 0;
+    const registerPromise = manager.registerConsumer(async () => {
+      totalSetupCalls += 1;
+      if (totalSetupCalls === 1) {
+        await setupGate;
+        return () => {
+          staleCleanupCalls += 1;
+        };
+      }
+      return () => {};
+    });
+
+    // Disconnect bumps generation before the first setup resolves
+    connections[0]?.emit('close');
+    releaseSetup();
+    const unregister = await registerPromise;
+    expect(staleCleanupCalls).toBe(1);
+
+    // Reconnect re-attaches the surviving consumer but never the failed one
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(manager.isConnected()).toBe(true);
+    expect(failingSetupCalls).toBe(1);
+    expect(totalSetupCalls).toBe(2);
+
+    await unregister();
+    await manager.close();
+  });
 });

@@ -261,8 +261,26 @@ export class RabbitMQManager {
     this.consumers.add(entry);
 
     if (this.isConnected() && this.consumerChannel !== null) {
-      const cleanup = await setup(this.consumerChannel);
-      if (typeof cleanup === 'function') {
+      const gen = this.generation;
+      let cleanup: ConsumerCleanup | void;
+      try {
+        cleanup = await setup(this.consumerChannel);
+      } catch (error) {
+        this.consumers.delete(entry);
+        throw error;
+      }
+
+      if (this.closed || gen !== this.generation) {
+        if (typeof cleanup === 'function') {
+          try {
+            await cleanup();
+          } catch (error) {
+            this.logger.warn('Failed to cancel stale RabbitMQ consumer', {
+              error: error instanceof Error ? error.message : String(error),
+            });
+          }
+        }
+      } else if (typeof cleanup === 'function') {
         entry.cleanup = cleanup;
       }
     }
@@ -523,6 +541,14 @@ export class RabbitMQManager {
     this.reconnectTimer = setTimeout(() => {
       this.reconnectTimer = null;
       if (this.closed) return;
+      if (this.connectInFlight !== null) {
+        void this.connectInFlight.finally(() => {
+          if (!this.closed && !this.connected && this.reconnectTimer === null) {
+            void this.connectOnce();
+          }
+        });
+        return;
+      }
       void this.connectOnce();
     }, delayMs);
     this.reconnectTimer.unref?.();

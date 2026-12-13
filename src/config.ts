@@ -17,7 +17,7 @@ const Env = z
     JWT_PUBLIC_KEY_PEM: optional(z.string()),
     REVIEWS_URL: optional(z.url()),
     RATINGS_REFRESH_INTERVAL_MS: optional(z.coerce.number().int().min(1)).default(300_000),
-    RABBITMQ_URL: optional(z.url()),
+    RABBITMQ_URL: optional(z.url({ protocol: /^amqps?$/ })),
   })
   .refine((env) => env.JWKS_URI !== undefined || env.JWT_PUBLIC_KEY_PEM !== undefined, {
     message: 'Set JWKS_URI or JWT_PUBLIC_KEY_PEM',

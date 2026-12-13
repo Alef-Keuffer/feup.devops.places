@@ -160,10 +160,8 @@ export function serializeOutgoingEnvelope(envelope: OutgoingEnvelope): Buffer {
 
 /** Builds AMQP publish properties with persistent delivery, JSON contentType, and optional correlation ID. */
 export function buildPublishProperties(params: PublishPropertiesParams): Options.Publish {
-  const correlationId =
-    typeof params.correlationId === 'string' && params.correlationId.trim().length > 0
-      ? params.correlationId
-      : undefined;
+  const trimmedCorrelationId = typeof params.correlationId === 'string' ? params.correlationId.trim() : '';
+  const correlationId = trimmedCorrelationId.length > 0 ? trimmedCorrelationId : undefined;
 
   return {
     persistent: true,

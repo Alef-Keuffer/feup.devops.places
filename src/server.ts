@@ -99,7 +99,10 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
       `Places listening: public ${JSON.stringify(service.public.address())}, internal ${JSON.stringify(service.internal.address())}`,
     );
 
+    let shuttingDown = false;
     const shutdown = async (signal: string) => {
+      if (shuttingDown) return;
+      shuttingDown = true;
       console.log(`Received ${signal}; shutting down Places`);
       try {
         await service.stop();
