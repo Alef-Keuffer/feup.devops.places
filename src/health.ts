@@ -19,7 +19,7 @@ export function healthRoutes(pool: pg.Pool, state: HealthState): Router {
       let timeout: NodeJS.Timeout | undefined;
       try {
         await Promise.race([
-          pool.query({ text: 'SELECT 1', query_timeout: 1000 }),
+          pool.query('SELECT 1'),
           new Promise<never>((_resolve, reject) => {
             timeout = setTimeout(() => reject(new Error('PostgreSQL health check timed out')), 1000);
           }),
