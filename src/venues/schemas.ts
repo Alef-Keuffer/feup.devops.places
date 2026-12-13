@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { Day } from '../clock.js';
 import { parseAmount } from '../money.js';
 
 // Request bodies as `openapi.yaml` defines them (`VenueDetails`, `VenueSubmission`, `VenueChanges`).
@@ -54,3 +55,9 @@ export type VenueChanges = z.output<typeof VenueChanges>;
 
 /** A malformed id can name no Venue, so it answers `404` like a missing one. */
 export const VenueId = z.guid();
+
+/** `checkAvailability`'s query: both days required, `lastDay` not before `firstDay`. */
+export const AvailabilityQuery = z
+  .object({ firstDay: Day, lastDay: Day })
+  // `YYYY-MM-DD` strings sort as their dates do.
+  .refine(({ firstDay, lastDay }) => lastDay >= firstDay, { message: 'lastDay is before firstDay', path: ['lastDay'] });

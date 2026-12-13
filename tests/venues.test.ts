@@ -7,6 +7,7 @@ import { exportSPKI, generateKeyPair, SignJWT } from 'jose';
 import type pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createApps } from '../src/app.js';
+import { createClock } from '../src/clock.js';
 import { migrate } from '../src/db/migrate.js';
 import { createPool } from '../src/db/pool.js';
 import { venueRoutes } from '../src/venues/routes.js';
@@ -15,6 +16,10 @@ const issuer = 'https://auth.example.test';
 const audience = 'dcn-event-platform';
 const venueManagerId = '6f1c2b8e-3d4a-4f5b-9c6d-7e8f9a0b1c2d';
 const otherVenueManagerId = '0a9b8c7d-6e5f-4a3b-8c2d-1e0f9a8b7c6d';
+// 23:30 UTC on 2027-06-09 is already 00:30 on 2027-06-10 in Lisbon (UTC+1 in summer), so the app's
+// today is 2027-06-10 while a UTC date would still say 2027-06-09.
+const today = '2027-06-10';
+const clock = createClock(() => new Date('2027-06-09T23:30:00Z'));
 
 let container: StartedPostgreSqlContainer;
 let pool: pg.Pool;
@@ -39,7 +44,7 @@ beforeAll(async () => {
   privateKey = keys.privateKey;
   const apps = createApps({
     jwt: { issuer, audience, publicKeyPem: await exportSPKI(keys.publicKey) },
-    venues: venueRoutes(pool),
+    venues: venueRoutes(pool, clock),
   });
   publicBase = await listen(apps.public);
   internalBase = await listen(apps.internal);
@@ -92,6 +97,21 @@ async function submitVenue(sub = venueManagerId): Promise<string> {
   return ((await res.json()) as { id: string }).id;
 }
 
+/** Inserts a Booking of the Venue from `firstDay` to `lastDay`, both included; requestBooking lands in Track C. */
+async function book(venueId: string, firstDay: string, lastDay: string) {
+  await pool.query(
+    `INSERT INTO booking (id, venue_id, event_id, promoter_id, days, amount)
+     VALUES ($1, $2, $3, $4, daterange($5::date, $6::date, '[]'), '800.00')`,
+    [randomUUID(), venueId, randomUUID(), randomUUID(), firstDay, lastDay],
+  );
+}
+
+const bookingCount = async (venueId: string) =>
+  (await pool.query<{ n: number }>('SELECT count(*)::int AS n FROM booking WHERE venue_id = $1', [venueId])).rows[0]!.n;
+
+const venueCount = async (id: string) =>
+  (await pool.query<{ n: number }>('SELECT count(*)::int AS n FROM venue WHERE id = $1', [id])).rows[0]!.n;
+
 describe('GET /venues/{venueId} (getVenue)', () => {
   it('returns a Listed Venue to any authenticated user, without rating while it is NULL', async () => {
     const id = await submitVenue();
@@ -104,8 +124,9 @@ describe('GET /venues/{venueId} (getVenue)', () => {
 
   it('returns an Unlisted Venue, with its cached rating', async () => {
     const id = await submitVenue();
-    // unlistVenue and refreshRatings land in later slices (#73, Track C), so set both here.
-    await pool.query('UPDATE venue SET listed = false, rating_average = 4.5, rating_stamped_at = now() WHERE id = $1', [id]);
+    expect((await call('POST', `/venues/${id}/unlist`, await bearer('venue-manager'))).status).toBe(204);
+    // refreshRatings lands in Track C, so set the Rating here.
+    await pool.query('UPDATE venue SET rating_average = 4.5, rating_stamped_at = now() WHERE id = $1', [id]);
     const res = await call('GET', `/venues/${id}`, await bearer('promoter'));
     expect(res.status).toBe(200);
     expect(await res.json()).toMatchObject({ id, listed: false, rating: 4.5 });
@@ -294,5 +315,291 @@ describe('PATCH /venues/{venueId} (updateVenue)', () => {
     expect(res.headers.get('content-type')).toMatch(/^application\/problem\+json/);
     expect(await res.json()).toMatchObject({ type: 'about:blank', title: 'Bad Request', status: 400 });
     expect(await venueAt(id)).toEqual({ ...submission, id, venueManagerId, listed: true, roomCount: 2 });
+  });
+});
+
+describe('DELETE /venues/{venueId} (deleteVenue)', () => {
+  it('removes a Venue without Bookings and answers 204', async () => {
+    const id = await submitVenue();
+    const res = await call('DELETE', `/venues/${id}`, await bearer('venue-manager'));
+    expect(res.status).toBe(204);
+    expect(await res.text()).toBe('');
+    expect((await call('GET', `/venues/${id}`, await bearer('client'))).status).toBe(404);
+  });
+
+  it("removes a Venue whose Bookings have all ended, with its Bookings, by Lisbon's today", async () => {
+    const id = await submitVenue();
+    await book(id, '2027-05-01', '2027-05-03');
+    // Its last day was yesterday in Lisbon, though still today in UTC.
+    await book(id, '2027-06-01', '2027-06-09');
+    const res = await call('DELETE', `/venues/${id}`, await bearer('venue-manager'));
+    expect(res.status).toBe(204);
+    expect(await venueCount(id)).toBe(0);
+    expect(await bookingCount(id)).toBe(0);
+  });
+
+  it.each([
+    ['ends today', '2027-06-08', today],
+    ['started today', today, '2027-06-12'],
+    ['is under way', '2027-06-01', '2027-06-30'],
+    ['has not started', '2027-07-01', '2027-07-02'],
+  ])('answers 409 venue-has-bookings while a Booking %s, and keeps the Venue', async (_, firstDay, lastDay) => {
+    const id = await submitVenue();
+    await book(id, '2027-05-01', '2027-05-03');
+    await book(id, firstDay, lastDay);
+    const res = await call('DELETE', `/venues/${id}`, await bearer('venue-manager'));
+    expect(res.status).toBe(409);
+    expect(res.headers.get('content-type')).toMatch(/^application\/problem\+json/);
+    expect(await res.json()).toEqual({
+      type: '/problems/venue-has-bookings',
+      title: 'The Venue has Bookings that have not ended',
+      status: 409,
+    });
+    expect(await venueCount(id)).toBe(1);
+    expect(await bookingCount(id)).toBe(2);
+  });
+
+  it('answers 401 without a Bearer JWT', async () => {
+    const id = await submitVenue();
+    const res = await call('DELETE', `/venues/${id}`);
+    expect(res.status).toBe(401);
+    expect(await res.json()).toMatchObject({ type: 'about:blank', title: 'Unauthorized', status: 401 });
+    expect(await venueCount(id)).toBe(1);
+  });
+
+  it.each(['client', 'promoter', 'admin'])('answers 403 to the Venue Manager with only the %s role', async (roles) => {
+    const id = await submitVenue();
+    const res = await call('DELETE', `/venues/${id}`, await bearer(roles));
+    expect(res.status).toBe(403);
+    expect(await res.json()).toMatchObject({ type: 'about:blank', title: 'Forbidden', status: 403 });
+    expect(await venueCount(id)).toBe(1);
+  });
+
+  it("answers 403 to a venue-manager who isn't the Venue's Venue Manager", async () => {
+    const id = await submitVenue();
+    const res = await call('DELETE', `/venues/${id}`, await bearer('venue-manager', otherVenueManagerId));
+    expect(res.status).toBe(403);
+    expect(await res.json()).toMatchObject({ type: 'about:blank', title: 'Forbidden', status: 403 });
+    expect(await venueCount(id)).toBe(1);
+  });
+
+  it.each(['events', 'tickets'])('answers 403 to X-Service-Name: %s, which it does not admit', async (service) => {
+    const id = await submitVenue();
+    const res = await fetch(`${internalBase}/venues/${id}`, {
+      method: 'DELETE',
+      headers: { 'x-service-name': service },
+    });
+    expect(res.status).toBe(403);
+    expect(await res.json()).toMatchObject({ type: 'about:blank', title: 'Forbidden', status: 403 });
+    expect(await venueCount(id)).toBe(1);
+  });
+
+  it.each([randomUUID(), 'not-a-uuid'])('answers 404 when no Venue has the id %s', async (id) => {
+    const res = await call('DELETE', `/venues/${id}`, await bearer('venue-manager'));
+    expect(res.status).toBe(404);
+    expect(await res.json()).toMatchObject({ type: 'about:blank', title: 'Not Found', status: 404 });
+  });
+});
+
+describe.each([
+  {
+    op: 'unlist',
+    operationId: 'unlistVenue',
+    from: true,
+    to: false,
+    already: { type: '/problems/venue-unlisted', title: 'The Venue is Unlisted', status: 409 },
+  },
+  {
+    op: 'relist',
+    operationId: 'relistVenue',
+    from: false,
+    to: true,
+    already: { type: '/problems/venue-listed', title: 'The Venue is Listed', status: 409 },
+  },
+])('POST /venues/{venueId}/$op ($operationId)', ({ op, from, to, already }) => {
+  /** A Venue that is Listed when `listed`, else Unlisted. */
+  async function venueThatIs(listed: boolean) {
+    const id = await submitVenue();
+    await pool.query('UPDATE venue SET listed = $2 WHERE id = $1', [id, listed]);
+    return id;
+  }
+
+  const listedNow = async (id: string) =>
+    ((await (await call('GET', `/venues/${id}`, await bearer('client'))).json()) as { listed: boolean }).listed;
+
+  it(`answers 204 and makes the Venue ${to ? 'Listed' : 'Unlisted'}`, async () => {
+    const id = await venueThatIs(from);
+    const res = await call('POST', `/venues/${id}/${op}`, await bearer('venue-manager'));
+    expect(res.status).toBe(204);
+    expect(await res.text()).toBe('');
+    expect(await listedNow(id)).toBe(to);
+  });
+
+  it(`answers 409 ${already.type} when the Venue already is ${to ? 'Listed' : 'Unlisted'}`, async () => {
+    const id = await venueThatIs(to);
+    const res = await call('POST', `/venues/${id}/${op}`, await bearer('venue-manager'));
+    expect(res.status).toBe(409);
+    expect(res.headers.get('content-type')).toMatch(/^application\/problem\+json/);
+    expect(await res.json()).toEqual(already);
+    expect(await listedNow(id)).toBe(to);
+  });
+
+  it('keeps the Venue\'s Bookings', async () => {
+    const id = await venueThatIs(from);
+    await book(id, '2027-07-01', '2027-07-03');
+    expect((await call('POST', `/venues/${id}/${op}`, await bearer('venue-manager'))).status).toBe(204);
+    expect(await bookingCount(id)).toBe(1);
+  });
+
+  it('answers 401 without a Bearer JWT', async () => {
+    const id = await venueThatIs(from);
+    const res = await call('POST', `/venues/${id}/${op}`);
+    expect(res.status).toBe(401);
+    expect(await res.json()).toMatchObject({ type: 'about:blank', title: 'Unauthorized', status: 401 });
+    expect(await listedNow(id)).toBe(from);
+  });
+
+  it.each(['client', 'promoter', 'admin'])('answers 403 to the Venue Manager with only the %s role', async (roles) => {
+    const id = await venueThatIs(from);
+    const res = await call('POST', `/venues/${id}/${op}`, await bearer(roles));
+    expect(res.status).toBe(403);
+    expect(await res.json()).toMatchObject({ type: 'about:blank', title: 'Forbidden', status: 403 });
+    expect(await listedNow(id)).toBe(from);
+  });
+
+  it("answers 403 to a venue-manager who isn't the Venue's Venue Manager", async () => {
+    const id = await venueThatIs(from);
+    const res = await call('POST', `/venues/${id}/${op}`, await bearer('venue-manager', otherVenueManagerId));
+    expect(res.status).toBe(403);
+    expect(await res.json()).toMatchObject({ type: 'about:blank', title: 'Forbidden', status: 403 });
+    expect(await listedNow(id)).toBe(from);
+  });
+
+  it.each(['events', 'tickets'])('answers 403 to X-Service-Name: %s, which it does not admit', async (service) => {
+    const id = await venueThatIs(from);
+    const res = await fetch(`${internalBase}/venues/${id}/${op}`, {
+      method: 'POST',
+      headers: { 'x-service-name': service },
+    });
+    expect(res.status).toBe(403);
+    expect(await res.json()).toMatchObject({ type: 'about:blank', title: 'Forbidden', status: 403 });
+    expect(await listedNow(id)).toBe(from);
+  });
+
+  it.each([randomUUID(), 'not-a-uuid'])('answers 404 when no Venue has the id %s', async (id) => {
+    const res = await call('POST', `/venues/${id}/${op}`, await bearer('venue-manager'));
+    expect(res.status).toBe(404);
+    expect(await res.json()).toMatchObject({ type: 'about:blank', title: 'Not Found', status: 404 });
+  });
+});
+
+describe('GET /venues/{venueId}/availability (checkAvailability)', () => {
+  const availability = async (id: string, query: string, authorization?: string) =>
+    call('GET', `/venues/${id}/availability?${query}`, authorization ?? (await bearer('client')));
+
+  it('answers available with no taken days when no Booking overlaps', async () => {
+    const id = await submitVenue();
+    await book(id, '2027-07-01', '2027-07-03');
+    await book(id, '2027-07-10', '2027-07-12');
+    const res = await availability(id, 'firstDay=2027-07-04&lastDay=2027-07-09');
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ available: true, takenDays: [] });
+  });
+
+  it('answers available for a Venue without Bookings, and for a single day', async () => {
+    const id = await submitVenue();
+    const res = await availability(id, 'firstDay=2027-07-04&lastDay=2027-07-04');
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ available: true, takenDays: [] });
+  });
+
+  it('lists the taken days inside the window, ascending, clipping Bookings that cross its edges', async () => {
+    const id = await submitVenue();
+    // Inserted out of order: one crossing the last day, one inside, one crossing the first day.
+    await book(id, '2027-07-09', '2027-07-15');
+    await book(id, '2027-07-05', '2027-07-05');
+    await book(id, '2027-06-28', '2027-07-02');
+    // Outside the window, and another Venue's Booking inside it.
+    await book(id, '2027-06-01', '2027-06-03');
+    await book(await submitVenue(), '2027-07-06', '2027-07-07');
+    const res = await availability(id, 'firstDay=2027-07-01&lastDay=2027-07-10');
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({
+      available: false,
+      takenDays: ['2027-07-01', '2027-07-02', '2027-07-05', '2027-07-09', '2027-07-10'],
+    });
+  });
+
+  it('counts a Booking that touches the window only on its first or last day', async () => {
+    const id = await submitVenue();
+    await book(id, '2027-06-25', '2027-07-01');
+    await book(id, '2027-07-10', '2027-07-20');
+    const res = await availability(id, 'firstDay=2027-07-01&lastDay=2027-07-10');
+    expect(await res.json()).toEqual({ available: false, takenDays: ['2027-07-01', '2027-07-10'] });
+  });
+
+  it('lists the days of adjacent Bookings across a month and leap day', async () => {
+    const id = await submitVenue();
+    await book(id, '2028-02-27', '2028-02-28');
+    await book(id, '2028-02-29', '2028-03-01');
+    const res = await availability(id, 'firstDay=2028-02-28&lastDay=2028-03-02');
+    expect(await res.json()).toEqual({ available: false, takenDays: ['2028-02-28', '2028-02-29', '2028-03-01'] });
+  });
+
+  it('answers for an Unlisted Venue too, to any authenticated role', async () => {
+    const id = await submitVenue();
+    await book(id, '2027-07-01', '2027-07-01');
+    expect((await call('POST', `/venues/${id}/unlist`, await bearer('venue-manager'))).status).toBe(204);
+    for (const roles of ['client', 'promoter', 'venue-manager', 'admin']) {
+      const res = await availability(id, 'firstDay=2027-07-01&lastDay=2027-07-02', await bearer(roles, otherVenueManagerId));
+      expect(res.status).toBe(200);
+      expect(await res.json()).toEqual({ available: false, takenDays: ['2027-07-01'] });
+    }
+  });
+
+  it.each([
+    ['lastDay before firstDay', 'firstDay=2027-07-10&lastDay=2027-07-09'],
+    ['no firstDay', 'lastDay=2027-07-09'],
+    ['no lastDay', 'firstDay=2027-07-09'],
+    ['no days', ''],
+    ['a day that is not a date', 'firstDay=2027-02-30&lastDay=2027-03-01'],
+    ['a day in another format', 'firstDay=01-07-2027&lastDay=2027-07-02'],
+    ['a date-time', 'firstDay=2027-07-01T00:00:00Z&lastDay=2027-07-02'],
+    ['year 0', 'firstDay=0000-01-01&lastDay=2027-07-02'],
+    ['a day given twice', 'firstDay=2027-07-01&firstDay=2027-07-02&lastDay=2027-07-03'],
+  ])('answers 400 to %s', async (_, query) => {
+    const id = await submitVenue();
+    const res = await availability(id, query);
+    expect(res.status).toBe(400);
+    expect(res.headers.get('content-type')).toMatch(/^application\/problem\+json/);
+    expect(await res.json()).toMatchObject({ type: 'about:blank', title: 'Bad Request', status: 400 });
+  });
+
+  it('answers 401 without a Bearer JWT', async () => {
+    const id = await submitVenue();
+    const res = await call('GET', `/venues/${id}/availability?firstDay=2027-07-01&lastDay=2027-07-02`);
+    expect(res.status).toBe(401);
+    expect(await res.json()).toMatchObject({ type: 'about:blank', title: 'Unauthorized', status: 401 });
+  });
+
+  it.each(['events', 'tickets'])('answers 403 to X-Service-Name: %s, which it does not admit', async (service) => {
+    const id = await submitVenue();
+    const res = await fetch(`${internalBase}/venues/${id}/availability?firstDay=2027-07-01&lastDay=2027-07-02`, {
+      headers: { 'x-service-name': service },
+    });
+    expect(res.status).toBe(403);
+    expect(await res.json()).toMatchObject({ type: 'about:blank', title: 'Forbidden', status: 403 });
+  });
+
+  it.each([randomUUID(), 'not-a-uuid'])('answers 400 to a malformed query even when venueId is %s', async (id) => {
+    const res = await availability(id, 'firstDay=2027-07-10&lastDay=2027-07-09');
+    expect(res.status).toBe(400);
+    expect(await res.json()).toMatchObject({ type: 'about:blank', title: 'Bad Request', status: 400 });
+  });
+
+  it.each([randomUUID(), 'not-a-uuid'])('answers 404 when no Venue has the id %s', async (id) => {
+    const res = await availability(id, 'firstDay=2027-07-01&lastDay=2027-07-02');
+    expect(res.status).toBe(404);
+    expect(await res.json()).toMatchObject({ type: 'about:blank', title: 'Not Found', status: 404 });
   });
 });
