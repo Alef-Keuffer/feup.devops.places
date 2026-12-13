@@ -21,4 +21,4 @@ COPY openapi.yaml ./openapi.yaml
 
 USER node
 EXPOSE 3000 3001
-CMD ["node", "dist/server.js"]
+CMD ["node", "--import", "./dist/tracing.js", "dist/server.js"]

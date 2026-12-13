@@ -19,6 +19,7 @@ import {
   type RabbitMQManager,
 } from './messaging/rabbitmq.js';
 import { setOutboxPending, setRabbitmqConnected } from './metrics.js';
+import { shutdownTracing } from './tracing.js';
 import { venueRoutes } from './venues/routes.js';
 import { startRatingsRefreshWorker } from './workers/refresh-ratings.js';
 
@@ -193,6 +194,7 @@ export function createShutdownHandler(
       logger.error({ err: error }, 'Error during Places shutdown');
       exitCode = 1;
     } finally {
+      await shutdownTracing().catch((err) => logger.warn({ err }, 'Error shutting down OpenTelemetry SDK'));
       logger.close();
       exit(exitCode);
     }

@@ -9,12 +9,15 @@
   },
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
-    "start": "node dist/server.js",
+    "start": "node --import ./dist/tracing.js dist/server.js",
     "typecheck": "tsc --noEmit",
     "test": "vitest run --coverage",
     "test:coverage": "vitest run --coverage"
   },
   "dependencies": {
+    "@opentelemetry/auto-instrumentations-node": "^0.81.2",
+    "@opentelemetry/exporter-trace-otlp-http": "^0.223.2",
+    "@opentelemetry/sdk-node": "^0.223.2",
     "amqplib": "^2.4.4",
     "express": "^5.3.0",
     "jose": "^6.3.1",

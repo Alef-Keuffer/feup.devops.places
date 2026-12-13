@@ -26,7 +26,7 @@ describe('E.3 container, Compose, observability, and secrets configuration', () 
     expect(dockerfile).toContain('COPY --from=builder /app/dist ./dist');
     expect(dockerfile).toContain('COPY migrations ./migrations');
     expect(dockerfile).toMatch(/^\s*USER node\s*$/m);
-    expect(dockerfile).toContain('CMD ["node", "dist/server.js"]');
+    expect(dockerfile).toContain('CMD ["node", "--import", "./dist/tracing.js", "dist/server.js"]');
   });
 
   it('configures dual-port Nginx with active health failover on both upstreams', () => {
@@ -41,10 +41,10 @@ describe('E.3 container, Compose, observability, and secrets configuration', () 
   it('defines standalone HA Compose services, named volumes, and zero hardcoded credentials', () => {
     const compose = fromRepo('docker-compose.yml');
 
-    for (const volume of ['postgres_data:', 'rabbitmq_data:', 'loki_data:', 'grafana_data:']) {
+    for (const volume of ['postgres_data:', 'rabbitmq_data:', 'loki_data:', 'tempo_data:', 'grafana_data:']) {
       expect(compose).toContain(volume);
     }
-    for (const service of ['postgres:', 'rabbitmq:', 'places-1:', 'places-2:', 'nginx:', 'prometheus:', 'loki:', 'grafana:']) {
+    for (const service of ['postgres:', 'rabbitmq:', 'places-1:', 'places-2:', 'nginx:', 'prometheus:', 'loki:', 'tempo:', 'grafana:']) {
       expect(compose).toContain(service);
     }
     expect(compose).toContain('image: postgres:17-alpine');
@@ -52,6 +52,8 @@ describe('E.3 container, Compose, observability, and secrets configuration', () 
     expect(compose).toContain('restart: on-failure');
     expect(compose).toContain('/health/ready');
     expect(compose).toContain('LOKI_URL: http://loki:3100');
+    expect(compose).toContain('OTEL_EXPORTER_OTLP_ENDPOINT: http://tempo:4318');
+    expect(compose).toContain('OTEL_SERVICE_NAME: places');
 
     // Secrets hygiene: every credential in Compose comes from env interpolation.
     expect(compose).toContain('POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}');
@@ -72,6 +74,13 @@ describe('E.3 container, Compose, observability, and secrets configuration', () 
     const datasources = fromRepo('observability/grafana/provisioning/datasources/datasources.yml');
     expect(datasources).toContain('url: http://prometheus:9090');
     expect(datasources).toContain('url: http://loki:3100');
+    expect(datasources).toContain('url: http://tempo:3200');
+    expect(datasources).toContain('datasourceUid: tempo');
+    expect(datasources).toContain('trace_id');
+
+    const tempoConfig = fromRepo('observability/tempo/tempo-config.yml');
+    expect(tempoConfig).toContain('0.0.0.0:4318');
+    expect(tempoConfig).toContain('0.0.0.0:4317');
 
     const dashboardsProvisioning = fromRepo('observability/grafana/provisioning/dashboards/dashboards.yml');
     expect(dashboardsProvisioning).toContain('path: /etc/grafana/dashboards');
