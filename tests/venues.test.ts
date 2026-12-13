@@ -545,6 +545,7 @@ describe('GET /venues/{venueId}/availability (checkAvailability)', () => {
     ['a date-time', 'firstDay=2027-07-01T00:00:00Z&lastDay=2027-07-02'],
     ['year 0', 'firstDay=0000-01-01&lastDay=2027-07-02'],
     ['a day given twice', 'firstDay=2027-07-01&firstDay=2027-07-02&lastDay=2027-07-03'],
+    ['an unknown parameter', 'firstDay=2027-07-01&lastDay=2027-07-02&extra=1'],
   ])('answers 400 to %s', async (_, query) => {
     const id = await submitVenue();
     const res = await availability(id, query);
@@ -780,12 +781,15 @@ describe('GET /venues (searchVenues)', () => {
       expect(await found({ city, maxPricePerDay: '799.99' })).toEqual([]);
     });
 
-    it('city and type match exactly', async () => {
+    it('city matches case-insensitively (trimmed) and type matches exactly', async () => {
       const city = newCity();
       const id = await venueIn(city, { type: 'conference centre' });
       expect(await found({ city, type: 'conference centre' })).toEqual([id]);
       expect(await found({ city, type: 'stadium' })).toEqual([]);
-      expect(await found({ city: city.toUpperCase() })).toEqual([]);
+      expect(await found({ city: city.toUpperCase() })).toEqual([id]);
+      expect(await found({ city: city.toLowerCase() })).toEqual([id]);
+      expect(await found({ city: `  ${city}  ` })).toEqual([id]);
+      expect(await found({ city: newCity() })).toEqual([]);
     });
 
     it('minRating includes its bound and leaves out Venues with no Rating (FR-14)', async () => {
@@ -902,8 +906,12 @@ describe('GET /venues (searchVenues)', () => {
     ['maxPricePerDay past NUMERIC(12, 2)', 'maxPricePerDay=10000000000.00'],
     ['minRating not a number', 'minRating=good'],
     ['minRating Infinity', 'minRating=Infinity'],
+    ['minRating overflowing to Infinity', `minRating=${'9'.repeat(309)}`],
     ['type not a VenueType', 'type=castle'],
+    ['city empty', 'city='],
+    ['city blank', 'city=%20%20'],
     ['city given twice', 'city=Porto&city=Lisboa'],
+    ['an unknown parameter', 'minPrice=500'],
   ])('answers 400 to %s', async (_, query) => {
     const res = await call('GET', `/venues?${query}`, await bearer('promoter'));
     expect(res.status).toBe(400);
