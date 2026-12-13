@@ -176,24 +176,35 @@ export async function start(
   }
 }
 
+/** Creates a once-only signal shutdown handler that stops the runtime and closes the logger. */
+export function createShutdownHandler(
+  stop: () => Promise<void>,
+  exit: (code: number) => void = (code) => process.exit(code),
+): (signal: string) => Promise<void> {
+  let signalHandled = false;
+  return async (signal: string) => {
+    if (signalHandled) return;
+    signalHandled = true;
+    logger.info({ signal }, 'Received shutdown signal; draining Places');
+    let exitCode = 0;
+    try {
+      await stop();
+    } catch (error) {
+      logger.error({ err: error }, 'Error during Places shutdown');
+      exitCode = 1;
+    } finally {
+      logger.close();
+      exit(exitCode);
+    }
+  };
+}
+
 if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
   try {
     const running = await start(loadConfig());
     const { public: pub, internal } = running;
     logger.info({ publicAddress: pub.address(), internalAddress: internal.address() }, 'Places listeners started');
-    let signalHandled = false;
-    const shutdown = async (signal: string) => {
-      if (signalHandled) return;
-      signalHandled = true;
-      logger.info({ signal }, 'Received shutdown signal; draining Places');
-      try {
-        await running.stop();
-        process.exit(0);
-      } catch (error) {
-        logger.error({ err: error }, 'Error during Places shutdown');
-        process.exit(1);
-      }
-    };
+    const shutdown = createShutdownHandler(() => running.stop());
     process.once('SIGTERM', () => void shutdown('SIGTERM'));
     process.once('SIGINT', () => void shutdown('SIGINT'));
   } catch (error) {

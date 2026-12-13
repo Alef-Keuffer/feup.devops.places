@@ -3,7 +3,8 @@ import { PostgreSqlContainer, type StartedPostgreSqlContainer } from '@testconta
 import { Router } from 'express';
 import { exportSPKI, generateKeyPair } from 'jose';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { start } from '../src/server.js';
+import { logger } from '../src/logger.js';
+import { createShutdownHandler, start } from '../src/server.js';
 
 let container: StartedPostgreSqlContainer;
 let running: Awaited<ReturnType<typeof start>>;
@@ -95,5 +96,76 @@ describe('start', () => {
 
     expect(stopWorker).toHaveBeenCalledOnce();
     await expect(running.pool.query('SELECT 1')).rejects.toThrow();
+  });
+});
+
+describe('createShutdownHandler', () => {
+  it('calls logger.close() after stop() resolves and exits with 0', async () => {
+    const order: string[] = [];
+    const closeSpy = vi.spyOn(logger, 'close').mockImplementation(() => {
+      order.push('logger.close');
+    });
+    const stop = vi.fn(async () => {
+      order.push('stop');
+    });
+    const exit = vi.fn(() => {
+      order.push('exit');
+    });
+
+    try {
+      const shutdown = createShutdownHandler(stop, exit);
+      await shutdown('SIGTERM');
+
+      expect(stop).toHaveBeenCalledOnce();
+      expect(closeSpy).toHaveBeenCalledOnce();
+      expect(exit).toHaveBeenCalledWith(0);
+      expect(order).toEqual(['stop', 'logger.close', 'exit']);
+    } finally {
+      closeSpy.mockRestore();
+    }
+  });
+
+  it('calls logger.close() after stop() rejects and exits with 1', async () => {
+    const order: string[] = [];
+    const closeSpy = vi.spyOn(logger, 'close').mockImplementation(() => {
+      order.push('logger.close');
+    });
+    const stop = vi.fn(async () => {
+      order.push('stop');
+      throw new Error('drain failed');
+    });
+    const exit = vi.fn(() => {
+      order.push('exit');
+    });
+
+    try {
+      const shutdown = createShutdownHandler(stop, exit);
+      await shutdown('SIGINT');
+
+      expect(stop).toHaveBeenCalledOnce();
+      expect(closeSpy).toHaveBeenCalledOnce();
+      expect(exit).toHaveBeenCalledWith(1);
+      expect(order).toEqual(['stop', 'logger.close', 'exit']);
+    } finally {
+      closeSpy.mockRestore();
+    }
+  });
+
+  it('ignores duplicate signals after the first shutdown starts', async () => {
+    const closeSpy = vi.spyOn(logger, 'close').mockImplementation(() => {});
+    const stop = vi.fn(async () => {});
+    const exit = vi.fn();
+
+    try {
+      const shutdown = createShutdownHandler(stop, exit);
+      await shutdown('SIGTERM');
+      await shutdown('SIGINT');
+
+      expect(stop).toHaveBeenCalledOnce();
+      expect(closeSpy).toHaveBeenCalledOnce();
+      expect(exit).toHaveBeenCalledOnce();
+    } finally {
+      closeSpy.mockRestore();
+    }
   });
 });
