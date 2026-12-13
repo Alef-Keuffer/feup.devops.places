@@ -27,6 +27,7 @@ describe('loadConfig', () => {
       JWT_PUBLIC_KEY_PEM: '-----BEGIN PUBLIC KEY-----\nabc\n-----END PUBLIC KEY-----',
       REVIEWS_URL: 'http://reviews.internal:8000',
       RATINGS_REFRESH_INTERVAL_MS: '60000',
+      RABBITMQ_URL: 'amqp://places:secret@rabbitmq:5672',
     });
     expect(config.publicPort).toBe(8080);
     expect(config.internalPort).toBe(8081);
@@ -34,6 +35,15 @@ describe('loadConfig', () => {
     expect(config.jwt.publicKeyPem).toContain('BEGIN PUBLIC KEY');
     expect(config.reviewsUrl).toBe('http://reviews.internal:8000');
     expect(config.ratingsRefreshIntervalMs).toBe(60_000);
+    expect(config.rabbitmqUrl).toBe('amqp://places:secret@rabbitmq:5672');
+  });
+
+  it('accepts amqps URLs for RABBITMQ_URL', () => {
+    const config = loadConfig({
+      ...valid,
+      RABBITMQ_URL: 'amqps://user:pass@broker.example.test:5671/vhost',
+    });
+    expect(config.rabbitmqUrl).toBe('amqps://user:pass@broker.example.test:5671/vhost');
   });
 
   it('accepts a public key in place of a JWKS URI', () => {
@@ -50,10 +60,12 @@ describe('loadConfig', () => {
       JWT_PUBLIC_KEY_PEM: '',
       REVIEWS_URL: '',
       RATINGS_REFRESH_INTERVAL_MS: '',
+      RABBITMQ_URL: '',
     });
     expect(config.publicPort).toBe(3000);
     expect(config.jwt).not.toHaveProperty('publicKeyPem');
     expect(config).not.toHaveProperty('reviewsUrl');
+    expect(config).not.toHaveProperty('rabbitmqUrl');
     expect(config.ratingsRefreshIntervalMs).toBe(300_000);
   });
 
@@ -71,6 +83,9 @@ describe('loadConfig', () => {
     ['INTERNAL_PORT', '70000'],
     ['JWKS_URI', 'not a url'],
     ['REVIEWS_URL', 'not a url'],
+    ['RABBITMQ_URL', 'not a url'],
+    ['RABBITMQ_URL', 'http://localhost:5672'],
+    ['RABBITMQ_URL', 'https://localhost:5672'],
     ['RATINGS_REFRESH_INTERVAL_MS', '0'],
     ['RATINGS_REFRESH_INTERVAL_MS', '-5'],
     ['RATINGS_REFRESH_INTERVAL_MS', 'abc'],
