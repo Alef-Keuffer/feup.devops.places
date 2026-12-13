@@ -5,6 +5,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { ForbiddenError, UnauthorizedError } from '../src/auth/index.js';
 import { notFound, Problem, problemHandler } from '../src/errors.js';
+import { logger } from '../src/logger.js';
 
 let server: Server;
 let base: string;
@@ -108,11 +109,14 @@ describe('problemHandler', () => {
   });
 
   it('answers 500 without leaking the error', async () => {
-    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const log = vi.spyOn(logger, 'error').mockImplementation(() => {});
     const { status, body } = await problem('/crash');
     expect(status).toBe(500);
     expect(body).toEqual({ type: 'about:blank', title: 'Internal Server Error', status: 500 });
-    expect(log).toHaveBeenCalled();
+    expect(log).toHaveBeenCalledWith(
+      { errorName: 'Error', method: 'GET', route: '/crash' },
+      'HTTP request failed',
+    );
     log.mockRestore();
   });
 
