@@ -9,6 +9,7 @@ export const BookingRequestSchema = z.strictObject({
   venueId: z.uuid(),
   firstDay: DaySchema,
   lastDay: DaySchema,
+  replacesBookingId: z.uuid().optional(),
 });
 
 export type BookingRequest = z.infer<typeof BookingRequestSchema>;
@@ -18,6 +19,31 @@ export const FindEventBookingQuerySchema = z.object({
 });
 
 export type FindEventBookingQuery = z.infer<typeof FindEventBookingQuerySchema>;
+
+export const BookingIdParamSchema = z.object({
+  bookingId: z.uuid(),
+});
+
+export type BookingIdParam = z.infer<typeof BookingIdParamSchema>;
+
+export const VenueIdParamSchema = z.object({
+  venueId: z.uuid(),
+});
+
+export type VenueIdParam = z.infer<typeof VenueIdParamSchema>;
+
+export const VenueBookingParamsSchema = z.object({
+  venueId: z.uuid(),
+  bookingId: z.uuid(),
+});
+
+export type VenueBookingParams = z.infer<typeof VenueBookingParamsSchema>;
+
+export const CancelReasonQuerySchema = z.object({
+  reason: z.string().max(500).optional(),
+});
+
+export type CancelReasonQuery = z.infer<typeof CancelReasonQuerySchema>;
 
 export interface Booking {
   id: string;
