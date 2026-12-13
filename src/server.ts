@@ -10,8 +10,16 @@ import { loadConfig, type Config } from './config.js';
 import { migrate } from './db/migrate.js';
 import { createPool } from './db/pool.js';
 import { healthRoutes } from './health.js';
-import { venueRoutes } from './venues/routes.js';
 import { logger } from './logger.js';
+import { startEventCancelledConsumer, type EventCancelledConsumer } from './messaging/event-cancelled-consumer.js';
+import { createOutboxRelay, type OutboxRelay } from './messaging/outbox-relay.js';
+import {
+  createPinoMessagingLogger,
+  createRabbitMQManager,
+  type RabbitMQManager,
+} from './messaging/rabbitmq.js';
+import { setOutboxPending, setRabbitmqConnected } from './metrics.js';
+import { venueRoutes } from './venues/routes.js';
 import { startRatingsRefreshWorker } from './workers/refresh-ratings.js';
 
 export interface ShutdownWorker {
@@ -71,6 +79,12 @@ export async function start(
   hooks: RuntimeHooks = {},
 ) {
   const pool = createPool(config.databaseUrl);
+  let publicServer: Server | undefined;
+  let internalServer: Server | undefined;
+  let ratingsWorker: ReturnType<typeof startRatingsRefreshWorker> | undefined;
+  let rabbitmq: RabbitMQManager | undefined;
+  let eventCancelledConsumer: EventCancelledConsumer | undefined;
+  let outboxRelay: OutboxRelay | undefined;
   try {
     await migrate(pool);
     let draining = false;
@@ -78,7 +92,7 @@ export async function start(
     const operational = Router()
       .use(healthRoutes(pool, {
         isDraining: () => draining,
-        rabbitmqConnected: hooks.rabbitmqConnected ?? (() => false),
+        rabbitmqConnected: hooks.rabbitmqConnected ?? (() => rabbitmq?.isConnected() ?? false),
       }))
       .use(appRoutes.operational ?? Router());
     const apps = createApps({
@@ -86,17 +100,42 @@ export async function start(
       ...appRoutes,
       operational,
     });
-    const publicServer = await listen(apps.public, config.publicPort);
-    const internalServer = await listen(apps.internal, config.internalPort);
-    const ratingsWorker = startRatingsRefreshWorker(pool, {
+    publicServer = await listen(apps.public, config.publicPort);
+    internalServer = await listen(apps.internal, config.internalPort);
+    ratingsWorker = startRatingsRefreshWorker(pool, {
       reviewsUrl: config.reviewsUrl,
       intervalMs: config.ratingsRefreshIntervalMs,
     });
+    if (config.rabbitmqUrl !== undefined) {
+      const messagingLogger = createPinoMessagingLogger(logger);
+      rabbitmq = createRabbitMQManager({
+        url: config.rabbitmqUrl,
+        logger: messagingLogger,
+        onStateChange: setRabbitmqConnected,
+      });
+      eventCancelledConsumer = await startEventCancelledConsumer(rabbitmq, pool, {
+        logger: messagingLogger,
+      });
+      await rabbitmq.start();
+      outboxRelay = createOutboxRelay({
+        pool,
+        publisher: rabbitmq,
+        logger: messagingLogger,
+        onPendingCount: setOutboxPending,
+      });
+      outboxRelay.start();
+    }
+    const pub = publicServer;
+    const internal = internalServer;
+    const worker = ratingsWorker;
     let stopping: Promise<void> | undefined;
     return {
       pool,
-      public: publicServer,
-      internal: internalServer,
+      public: pub,
+      internal,
+      ...(rabbitmq !== undefined && { rabbitmq }),
+      ...(outboxRelay !== undefined && { outboxRelay }),
+      ...(eventCancelledConsumer !== undefined && { eventCancelledConsumer }),
       get draining() {
         return draining;
       },
@@ -104,9 +143,18 @@ export async function start(
         if (stopping) return stopping;
         draining = true;
         stopping = (async () => {
-          await Promise.all([drainServer(publicServer), drainServer(internalServer)]);
+          await Promise.all([drainServer(pub), drainServer(internal)]);
           try {
-            await Promise.allSettled([ratingsWorker, ...(hooks.workers ?? [])].map((worker) => worker.stop()));
+            await Promise.allSettled([worker, ...(hooks.workers ?? [])].map((w) => w.stop()));
+            await eventCancelledConsumer?.stop().catch((err) =>
+              logger.warn({ err }, 'Error stopping EventCancelled consumer'),
+            );
+            await outboxRelay?.stop().catch((err) =>
+              logger.warn({ err }, 'Error stopping OutboxRelay'),
+            );
+            await rabbitmq?.close().catch((err) =>
+              logger.warn({ err }, 'Error closing RabbitMQManager'),
+            );
           } finally {
             await pool.end();
           }
@@ -115,7 +163,15 @@ export async function start(
       },
     };
   } catch (error) {
-    await pool.end();
+    await ratingsWorker?.stop().catch(() => {});
+    await Promise.all([
+      publicServer ? close(publicServer).catch(() => {}) : Promise.resolve(),
+      internalServer ? close(internalServer).catch(() => {}) : Promise.resolve(),
+    ]);
+    await eventCancelledConsumer?.stop().catch(() => {});
+    await outboxRelay?.stop().catch(() => {});
+    await rabbitmq?.close().catch(() => {});
+    await pool.end().catch(() => {});
     throw error;
   }
 }
@@ -126,17 +182,20 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
     const { public: pub, internal } = running;
     logger.info({ publicAddress: pub.address(), internalAddress: internal.address() }, 'Places listeners started');
     let signalHandled = false;
-    const shutdown = async () => {
+    const shutdown = async (signal: string) => {
       if (signalHandled) return;
       signalHandled = true;
+      logger.info({ signal }, 'Received shutdown signal; draining Places');
       try {
         await running.stop();
-      } finally {
         process.exit(0);
+      } catch (error) {
+        logger.error({ err: error }, 'Error during Places shutdown');
+        process.exit(1);
       }
     };
-    process.once('SIGTERM', shutdown);
-    process.once('SIGINT', shutdown);
+    process.once('SIGTERM', () => void shutdown('SIGTERM'));
+    process.once('SIGINT', () => void shutdown('SIGINT'));
   } catch (error) {
     logger.fatal({ err: error }, 'Places failed to start');
     process.exit(1);
