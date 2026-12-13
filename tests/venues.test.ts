@@ -124,8 +124,9 @@ describe('GET /venues/{venueId} (getVenue)', () => {
 
   it('returns an Unlisted Venue, with its cached rating', async () => {
     const id = await submitVenue();
-    // unlistVenue and refreshRatings land in later slices (#73, Track C), so set both here.
-    await pool.query('UPDATE venue SET listed = false, rating_average = 4.5, rating_stamped_at = now() WHERE id = $1', [id]);
+    expect((await call('POST', `/venues/${id}/unlist`, await bearer('venue-manager'))).status).toBe(204);
+    // refreshRatings lands in Track C, so set the Rating here.
+    await pool.query('UPDATE venue SET rating_average = 4.5, rating_stamped_at = now() WHERE id = $1', [id]);
     const res = await call('GET', `/venues/${id}`, await bearer('promoter'));
     expect(res.status).toBe(200);
     expect(await res.json()).toMatchObject({ id, listed: false, rating: 4.5 });
@@ -384,6 +385,87 @@ describe('DELETE /venues/{venueId} (deleteVenue)', () => {
 
   it.each([randomUUID(), 'not-a-uuid'])('answers 404 when no Venue has the id %s', async (id) => {
     const res = await call('DELETE', `/venues/${id}`, await bearer('venue-manager'));
+    expect(res.status).toBe(404);
+    expect(await res.json()).toMatchObject({ type: 'about:blank', title: 'Not Found', status: 404 });
+  });
+});
+
+describe.each([
+  {
+    op: 'unlist',
+    operationId: 'unlistVenue',
+    from: true,
+    to: false,
+    already: { type: '/problems/venue-unlisted', title: 'The Venue is Unlisted', status: 409 },
+  },
+  {
+    op: 'relist',
+    operationId: 'relistVenue',
+    from: false,
+    to: true,
+    already: { type: '/problems/venue-listed', title: 'The Venue is Listed', status: 409 },
+  },
+])('POST /venues/{venueId}/$op ($operationId)', ({ op, from, to, already }) => {
+  /** A Venue that is Listed when `listed`, else Unlisted. */
+  async function venueThatIs(listed: boolean) {
+    const id = await submitVenue();
+    await pool.query('UPDATE venue SET listed = $2 WHERE id = $1', [id, listed]);
+    return id;
+  }
+
+  const listedNow = async (id: string) =>
+    ((await (await call('GET', `/venues/${id}`, await bearer('client'))).json()) as { listed: boolean }).listed;
+
+  it(`answers 204 and makes the Venue ${to ? 'Listed' : 'Unlisted'}`, async () => {
+    const id = await venueThatIs(from);
+    const res = await call('POST', `/venues/${id}/${op}`, await bearer('venue-manager'));
+    expect(res.status).toBe(204);
+    expect(await res.text()).toBe('');
+    expect(await listedNow(id)).toBe(to);
+  });
+
+  it(`answers 409 ${already.type} when the Venue already is ${to ? 'Listed' : 'Unlisted'}`, async () => {
+    const id = await venueThatIs(to);
+    const res = await call('POST', `/venues/${id}/${op}`, await bearer('venue-manager'));
+    expect(res.status).toBe(409);
+    expect(res.headers.get('content-type')).toMatch(/^application\/problem\+json/);
+    expect(await res.json()).toEqual(already);
+    expect(await listedNow(id)).toBe(to);
+  });
+
+  it('keeps the Venue\'s Bookings', async () => {
+    const id = await venueThatIs(from);
+    await book(id, '2027-07-01', '2027-07-03');
+    expect((await call('POST', `/venues/${id}/${op}`, await bearer('venue-manager'))).status).toBe(204);
+    expect(await bookingCount(id)).toBe(1);
+  });
+
+  it('answers 401 without a Bearer JWT', async () => {
+    const id = await venueThatIs(from);
+    const res = await call('POST', `/venues/${id}/${op}`);
+    expect(res.status).toBe(401);
+    expect(await res.json()).toMatchObject({ type: 'about:blank', title: 'Unauthorized', status: 401 });
+    expect(await listedNow(id)).toBe(from);
+  });
+
+  it.each(['client', 'promoter', 'admin'])('answers 403 to the Venue Manager with only the %s role', async (roles) => {
+    const id = await venueThatIs(from);
+    const res = await call('POST', `/venues/${id}/${op}`, await bearer(roles));
+    expect(res.status).toBe(403);
+    expect(await res.json()).toMatchObject({ type: 'about:blank', title: 'Forbidden', status: 403 });
+    expect(await listedNow(id)).toBe(from);
+  });
+
+  it("answers 403 to a venue-manager who isn't the Venue's Venue Manager", async () => {
+    const id = await venueThatIs(from);
+    const res = await call('POST', `/venues/${id}/${op}`, await bearer('venue-manager', otherVenueManagerId));
+    expect(res.status).toBe(403);
+    expect(await res.json()).toMatchObject({ type: 'about:blank', title: 'Forbidden', status: 403 });
+    expect(await listedNow(id)).toBe(from);
+  });
+
+  it.each([randomUUID(), 'not-a-uuid'])('answers 404 when no Venue has the id %s', async (id) => {
+    const res = await call('POST', `/venues/${id}/${op}`, await bearer('venue-manager'));
     expect(res.status).toBe(404);
     expect(await res.json()).toMatchObject({ type: 'about:blank', title: 'Not Found', status: 404 });
   });

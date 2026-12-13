@@ -123,6 +123,12 @@ export async function deleteVenue(db: Db, id: string): Promise<void> {
   await db.query('DELETE FROM venue WHERE id = $1', [id]);
 }
 
+/** Lists or unlists the Venue; `false` when it already was. */
+export async function setListed(db: Db, id: string, listed: boolean): Promise<boolean> {
+  const { rowCount } = await db.query('UPDATE venue SET listed = $2 WHERE id = $1 AND listed <> $2', [id, listed]);
+  return rowCount === 1;
+}
+
 /** Sets each given detail; lists replace the stored list whole. */
 export async function updateVenue(db: Db, id: string, changes: VenueChanges): Promise<void> {
   // Column names come from this fixed list, never from the request; every value is a parameter.
