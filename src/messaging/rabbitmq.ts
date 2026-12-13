@@ -1,4 +1,6 @@
 import amqplib, { type Channel, type ChannelModel, type ConfirmChannel, type Options } from 'amqplib';
+import type { Logger } from 'pino';
+import { logger as serviceLogger } from '../logger.js';
 
 export const RABBITMQ_TOPOLOGY = {
   exchanges: {
@@ -31,18 +33,25 @@ export interface MessagingLogger {
   error(msg: string, context?: Record<string, unknown>): void;
 }
 
-// shortcut: console until Pino lands in Track E, replace then.
-const defaultLogger: MessagingLogger = {
-  info(msg, context) {
-    console.info(JSON.stringify({ level: 'info', msg, ...context }));
-  },
-  warn(msg, context) {
-    console.warn(JSON.stringify({ level: 'warn', msg, ...context }));
-  },
-  error(msg, context) {
-    console.error(JSON.stringify({ level: 'error', msg, ...context }));
-  },
-};
+/** Adapts a Pino logger to the `MessagingLogger` interface used by messaging workers. */
+export function createPinoMessagingLogger(pinoLogger: Pick<Logger, 'info' | 'warn' | 'error'> = serviceLogger): MessagingLogger {
+  return {
+    info(msg, context) {
+      if (context) pinoLogger.info(context, msg);
+      else pinoLogger.info(msg);
+    },
+    warn(msg, context) {
+      if (context) pinoLogger.warn(context, msg);
+      else pinoLogger.warn(msg);
+    },
+    error(msg, context) {
+      if (context) pinoLogger.error(context, msg);
+      else pinoLogger.error(msg);
+    },
+  };
+}
+
+const defaultLogger: MessagingLogger = createPinoMessagingLogger();
 
 export interface BackoffOptions {
   baseDelayMs?: number;

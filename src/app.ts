@@ -2,6 +2,7 @@ import express, { Router, type Express, type RequestHandler } from 'express';
 import { authenticate, requireService, UnauthorizedError } from './auth/index.js';
 import type { Config } from './config.js';
 import { notFound, problemHandler } from './errors.js';
+import { correlationIdMiddleware, metricsHandler, requestMetrics } from './metrics.js';
 
 /** The routers Tracks B–E plug in; each defaults to an empty placeholder. */
 export interface Routes {
@@ -13,12 +14,11 @@ export interface Routes {
   operational?: Router;
 }
 
-// shortcut: placeholders answer 200 unconditionally; Tracks D and E replace them with real checks and prom-client.
+// Health placeholders remain until the resilience track implements the database checks.
 const placeholderOperational = () =>
   Router()
     .get('/health/live', (_req, res) => res.json({ status: 'ok' }))
-    .get('/health/ready', (_req, res) => res.json({ status: 'ok' }))
-    .get('/metrics', (_req, res) => res.type('text/plain').send(''));
+    .get('/health/ready', (_req, res) => res.json({ status: 'ok' }));
 
 function finish(app: Express): Express {
   app.use(notFound);
@@ -51,10 +51,13 @@ export function createApps({ jwt, ...routes }: { jwt: Config['jwt'] } & Routes):
       req.headers['x-service-name'] !== undefined ? service(req, res, next) : bearer(req, res, next);
 
   const publicApp = express();
+  publicApp.use(correlationIdMiddleware, requestMetrics('public'));
   publicApp.use('/venues', rejectServiceName, bearer, express.json(), venues);
 
   const internalApp = express();
+  internalApp.use(correlationIdMiddleware, requestMetrics('internal'));
   internalApp.use(routes.operational ?? placeholderOperational());
+  internalApp.get('/metrics', metricsHandler);
   internalApp.use('/venues', bearerOrService(venuesService), express.json(), venues);
   internalApp.use('/bookings', bearerOrService(bookingsService), express.json(), bookings);
 
