@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { Router } from 'express';
+import { Router, type RequestHandler } from 'express';
 import type pg from 'pg';
 import { ForbiddenError, requireRole } from '../auth/index.js';
 import { systemClock, type Clock } from '../clock.js';
@@ -11,6 +11,7 @@ import {
   hasBookingNotEnded,
   insertVenue,
   lockVenueManagerId,
+  setListed,
   updateVenue,
 } from './repository.js';
 import { VenueChanges, VenueId, VenueSubmission } from './schemas.js';
@@ -31,6 +32,18 @@ async function lockOwnVenue(client: pg.PoolClient, id: string, callerId: string,
   if (venueManagerId === undefined) throw blank(404);
   if (venueManagerId !== callerId) throw new ForbiddenError(`Only the Venue's Venue Manager can ${action} it`);
 }
+
+/** `unlistVenue` and `relistVenue`: `409` with `alreadyType` when the Venue already is as asked. */
+const setListedRoute =
+  (pool: pg.Pool, listed: boolean, alreadyType: string, alreadyTitle: string): RequestHandler =>
+  async (req, res) => {
+    const id = venueId(req.params.venueId);
+    await withTransaction(pool, async (client) => {
+      await lockOwnVenue(client, id, req.user!.id, listed ? 'relist' : 'unlist');
+      if (!(await setListed(client, id, listed))) throw new Problem(409, alreadyType, alreadyTitle);
+    });
+    res.status(204).end();
+  };
 
 /**
  * The `/venues` router: mounted by `createApps` after authentication. `clock` says which day it is in
@@ -69,5 +82,15 @@ export function venueRoutes(pool: pg.Pool, clock: Clock = systemClock): Router {
         await deleteVenue(client, id);
       });
       res.status(204).end();
-    });
+    })
+    .post(
+      '/:venueId/unlist',
+      requireRole('venue-manager'),
+      setListedRoute(pool, false, '/problems/venue-unlisted', 'The Venue is Unlisted'),
+    )
+    .post(
+      '/:venueId/relist',
+      requireRole('venue-manager'),
+      setListedRoute(pool, true, '/problems/venue-listed', 'The Venue is Listed'),
+    );
 }
