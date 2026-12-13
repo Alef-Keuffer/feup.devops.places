@@ -19,8 +19,11 @@ const Amount = z.string().refine(
 
 export const VenueType = z.enum(['open-air', 'stadium', 'pavilion', 'auditorium', 'conference centre', 'other']);
 
+/** PostgreSQL `INTEGER`'s largest value. */
+const MAX_INTEGER = 2_147_483_647;
+
 /** A count stored in a PostgreSQL `INTEGER` column. */
-const Count = z.int().min(1).max(2_147_483_647);
+const Count = z.int().min(1).max(MAX_INTEGER);
 
 const Room = z.object({
   name: z.string(),
@@ -58,6 +61,54 @@ export const VenueId = z.guid();
 
 /** `checkAvailability`'s query: both days required, `lastDay` not before `firstDay`. */
 export const AvailabilityQuery = z
-  .object({ firstDay: Day, lastDay: Day })
+  .strictObject({ firstDay: Day, lastDay: Day })
   // `YYYY-MM-DD` strings sort as their dates do.
   .refine(({ firstDay, lastDay }) => lastDay >= firstDay, { message: 'lastDay is before firstDay', path: ['lastDay'] });
+
+/** A query parameter's text as an OpenAPI `integer`: digits only, so `""`, `1.5`, `1e3` and `+1` are a `400`. */
+const IntegerParam = z
+  .string()
+  .regex(/^[0-9]+$/, { message: 'Expected an integer' })
+  .transform(Number);
+
+/** A query parameter's text as an OpenAPI `number`: a plain decimal, so `""`, `NaN` and `Infinity` are a `400`. */
+const NumberParam = z
+  .string()
+  .regex(/^-?[0-9]+(\.[0-9]+)?$/, { message: 'Expected a number' })
+  .transform(Number)
+  .refine(Number.isFinite, { message: 'Expected a finite number' });
+
+const DAY_MS = 86_400_000;
+
+/**
+ * `searchVenues`' query. `from`, `to` and `days` form one filter: all three or none, `to` not before
+ * `from`, and `days` from 1 to the window's length (FR-13). A parameter given twice is a `400`.
+ */
+export const SearchQuery = z
+  .strictObject({
+    from: Day.optional(),
+    to: Day.optional(),
+    days: IntegerParam.pipe(z.number().min(1)).optional(),
+    // A capacity past `INTEGER` would make PostgreSQL fail the comparison, and no Venue can reach it.
+    minCapacity: IntegerParam.pipe(z.number().min(1).max(MAX_INTEGER)).optional(),
+    maxPricePerDay: Amount.optional(),
+    city: z.string().trim().min(1).optional(),
+    minRating: NumberParam.optional(),
+    type: VenueType.optional(),
+  })
+  .superRefine(({ from, to, days }, ctx) => {
+    if (from === undefined && to === undefined && days === undefined) return;
+    if (from === undefined || to === undefined || days === undefined) {
+      ctx.addIssue({ code: 'custom', message: 'Give from, to and days together, or none of them' });
+      return;
+    }
+    if (to < from) {
+      ctx.addIssue({ code: 'custom', message: 'to is before from', path: ['to'] });
+      return;
+    }
+    const windowLength = (Date.parse(to) - Date.parse(from)) / DAY_MS + 1;
+    if (days > windowLength) {
+      ctx.addIssue({ code: 'custom', message: `days is longer than the ${windowLength}-day window`, path: ['days'] });
+    }
+  });
+export type SearchQuery = z.output<typeof SearchQuery>;

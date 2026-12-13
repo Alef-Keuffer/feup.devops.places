@@ -23,7 +23,7 @@ CREATE TABLE IF NOT EXISTS venue (
 );
 
 CREATE INDEX IF NOT EXISTS venue_listed_idx ON venue (listed);
-CREATE INDEX IF NOT EXISTS venue_city_idx ON venue (city);
+CREATE INDEX IF NOT EXISTS venue_city_lower_idx ON venue (LOWER(city));
 CREATE INDEX IF NOT EXISTS venue_type_idx ON venue (type);
 CREATE INDEX IF NOT EXISTS venue_price_per_day_idx ON venue (price_per_day);
 CREATE INDEX IF NOT EXISTS venue_capacity_idx ON venue (capacity);

@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { Router, type RequestHandler } from 'express';
 import type pg from 'pg';
-import { ForbiddenError, requireRole, requireUser } from '../auth/index.js';
+import { ForbiddenError, requireRole, requireService, requireUser } from '../auth/index.js';
 import { systemClock, type Clock } from '../clock.js';
 import { withTransaction } from '../db/pool.js';
 import { blank, Problem } from '../errors.js';
@@ -12,10 +12,11 @@ import {
   hasBookingNotEnded,
   insertVenue,
   lockVenueManagerId,
+  searchVenues,
   setListed,
   updateVenue,
 } from './repository.js';
-import { AvailabilityQuery, VenueChanges, VenueId, VenueSubmission } from './schemas.js';
+import { AvailabilityQuery, SearchQuery, VenueChanges, VenueId, VenueSubmission } from './schemas.js';
 
 /** The path's `venueId`, or a `404` when it can name no Venue. */
 function venueId(raw: string | string[] | undefined): string {
@@ -33,6 +34,14 @@ async function lockOwnVenue(client: pg.PoolClient, id: string, callerId: string,
   if (venueManagerId === undefined) throw blank(404);
   if (venueManagerId !== callerId) throw new ForbiddenError(`Only the Venue's Venue Manager can ${action} it`);
 }
+
+/**
+ * For operations whose `security` is `bearerAuth` or `service: [events]`: a Bearer JWT, or Events on
+ * the internal listener. Tickets is authenticated there but not allowed, so `403` (ADR-0011).
+ */
+const eventsService = requireService('events');
+const requireUserOrEvents: RequestHandler = (req, res, next) =>
+  req.user !== undefined ? next() : eventsService(req, res, next);
 
 /** `unlistVenue` and `relistVenue`: `409` with `alreadyType` when the Venue already is as asked. */
 const setListedRoute =
@@ -52,6 +61,9 @@ const setListedRoute =
  */
 export function venueRoutes(pool: pg.Pool, clock: Clock = systemClock): Router {
   return Router()
+    .get('/', requireUserOrEvents, async (req, res) => {
+      res.json(await searchVenues(pool, SearchQuery.parse(req.query)));
+    })
     .post('/', requireRole('venue-manager'), async (req, res) => {
       const submission = VenueSubmission.parse(req.body);
       // `requireRole` ran, so `req.user` is set.

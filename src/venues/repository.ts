@@ -1,5 +1,5 @@
 import type pg from 'pg';
-import type { VenueChanges, VenueSubmission } from './schemas.js';
+import type { SearchQuery, VenueChanges, VenueSubmission } from './schemas.js';
 
 /** A Venue as `openapi.yaml`'s `Venue` schema returns it. */
 export interface Venue extends VenueSubmission {
@@ -127,6 +127,51 @@ export async function deleteVenue(db: Db, id: string): Promise<void> {
 export async function setListed(db: Db, id: string, listed: boolean): Promise<boolean> {
   const { rowCount } = await db.query('UPDATE venue SET listed = $2 WHERE id = $1 AND listed <> $2', [id, listed]);
   return rowCount === 1;
+}
+
+/**
+ * The Listed Venues that match every filter given (FR-11 to FR-14), by name. One query does it all;
+ * a filter left out is a NULL parameter, and `$n IS NULL OR ...` lets every Venue through it.
+ *
+ * The date filter (FR-12): the window `[from, to]` as a set of days, minus the days of the Venue's
+ * Bookings, leaves its free stretches; the Venue matches when one is at least `days` days long.
+ * A `daterange` over whole days is `[first, last + 1)`, so `upper - lower` is its count of days.
+ */
+export async function searchVenues(db: Db, q: SearchQuery): Promise<Venue[]> {
+  const { rows } = await db.query<VenueRow>(
+    `SELECT ${COLUMNS}
+       FROM venue
+      WHERE listed
+        AND ($1::date IS NULL OR EXISTS (
+              SELECT 1
+                FROM unnest(
+                       datemultirange(daterange($1::date, $2::date, '[]'))
+                       - coalesce((SELECT range_agg(days)
+                                     FROM booking
+                                    WHERE booking.venue_id = venue.id
+                                      AND days && daterange($1::date, $2::date, '[]')),
+                                  '{}'::datemultirange)
+                     ) AS free
+               WHERE upper(free) - lower(free) >= $3::integer))
+        AND ($4::integer IS NULL OR capacity >= $4::integer)
+        AND ($5::numeric IS NULL OR price_per_day <= $5::numeric)
+        AND ($6::text IS NULL OR LOWER(city) = LOWER($6::text))
+        -- A NULL rating_average fails the comparison, so a Venue with no Rating never matches (FR-14).
+        AND ($7::double precision IS NULL OR rating_average >= $7::double precision)
+        AND ($8::text IS NULL OR type = $8::text)
+      ORDER BY name, id`,
+    [
+      q.from ?? null,
+      q.to ?? null,
+      q.days ?? null,
+      q.minCapacity ?? null,
+      q.maxPricePerDay ?? null,
+      q.city ?? null,
+      q.minRating ?? null,
+      q.type ?? null,
+    ],
+  );
+  return rows.map(toVenue);
 }
 
 /**
