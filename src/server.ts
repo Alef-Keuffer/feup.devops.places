@@ -7,6 +7,7 @@ import { createApps, type Routes } from './app.js';
 import { loadConfig, type Config } from './config.js';
 import { migrate } from './db/migrate.js';
 import { createPool } from './db/pool.js';
+import { venueRoutes } from './venues/routes.js';
 
 async function listen(app: Express, port: number): Promise<Server> {
   const server = app.listen(port);
@@ -46,7 +47,7 @@ export async function start(config: Config, routes: (pool: pg.Pool) => Routes = 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
   // shortcut: console until Pino lands in Track E, replace then.
   try {
-    const { public: pub, internal } = await start(loadConfig());
+    const { public: pub, internal } = await start(loadConfig(), (pool) => ({ venues: venueRoutes(pool) }));
     console.log(`Places listening: public ${JSON.stringify(pub.address())}, internal ${JSON.stringify(internal.address())}`);
   } catch (error) {
     console.error(error);
