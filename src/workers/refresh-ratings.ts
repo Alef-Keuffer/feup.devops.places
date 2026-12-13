@@ -6,7 +6,7 @@ const DEFAULT_TIMEOUT_MS = 3_000;
 const DEFAULT_INTERVAL_MS = 300_000;
 
 const VenueRatingSchema = z.object({
-  venueId: z.uuid(),
+  venueId: z.guid(),
   average: z.number(),
   count: z.number().int().nonnegative(),
   stampedAt: z.iso.datetime({ offset: true }),
@@ -33,6 +33,7 @@ export interface RefreshRatingsOptions {
 export interface RatingsRefreshWorkerOptions extends RefreshRatingsOptions {
   reviewsUrl?: string;
   intervalMs?: number;
+  runOnStart?: boolean;
 }
 
 export interface RatingsRefreshWorker {
@@ -143,7 +144,13 @@ export function startRatingsRefreshWorker(
   pool: pg.Pool,
   options: RatingsRefreshWorkerOptions,
 ): RatingsRefreshWorker {
-  const { reviewsUrl, intervalMs = DEFAULT_INTERVAL_MS, timeoutMs, logger = defaultLogger } = options;
+  const {
+    reviewsUrl,
+    intervalMs = DEFAULT_INTERVAL_MS,
+    runOnStart = true,
+    timeoutMs,
+    logger = defaultLogger,
+  } = options;
   if (!reviewsUrl) {
     return { async stop() {} };
   }
@@ -166,6 +173,10 @@ export function startRatingsRefreshWorker(
         inFlight = null;
       });
   };
+
+  if (runOnStart) {
+    runTick();
+  }
 
   const timer = setInterval(runTick, intervalMs);
   timer.unref();

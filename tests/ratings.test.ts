@@ -359,4 +359,28 @@ describe('startRatingsRefreshWorker', () => {
     await new Promise((resolve) => setTimeout(resolve, 100));
     expect(reviews.requests.length).toBe(countAfterStop);
   });
+
+  it('runs an initial refresh immediately on startup without waiting for intervalMs', async () => {
+    const venue = await insertVenue();
+    const stamped = '2026-12-10T17:00:00.000Z';
+
+    reviews = await startFakeReviewsServer((_req, res) => {
+      res.setHeader('Content-Type', 'application/json');
+      res.setHeader('Date', new Date(stamped).toUTCString());
+      res.end(JSON.stringify([{ venueId: venue, average: 4.9, count: 12, stampedAt: stamped }]));
+    });
+
+    const { logger, warnings } = createMemoryLogger();
+    const worker = startRatingsRefreshWorker(pool, {
+      reviewsUrl: reviews.url,
+      intervalMs: 60_000,
+      logger,
+    });
+
+    await worker.stop();
+
+    expect(reviews.requests.length).toBe(1);
+    expect(warnings).toEqual([]);
+    expect(await getVenueRating(venue)).toEqual({ average: 4.9, stampedAt: stamped });
+  });
 });

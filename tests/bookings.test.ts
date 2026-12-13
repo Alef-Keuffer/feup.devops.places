@@ -407,6 +407,38 @@ describe('GET /bookings', () => {
       expect(await res.json()).toMatchObject({ type: 'about:blank', status: 400 });
     }
   });
+
+  it('returns 400 for year 0000 dates and when the computed amount exceeds NUMERIC(12, 2)', async () => {
+    const venue = await insertVenue({ pricePerDay: '9999999999.00' });
+
+    const yearZeroRes = await fetch(`${internalBase}/bookings`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-service-name': 'events' },
+      body: JSON.stringify({
+        eventId: randomUUID(),
+        promoterId: randomUUID(),
+        venueId: venue.id,
+        firstDay: '0000-06-10',
+        lastDay: '0000-06-11',
+      }),
+    });
+    expect(yearZeroRes.status).toBe(400);
+    expect(yearZeroRes.headers.get('content-type')).toMatch(/^application\/problem\+json/);
+
+    const overflowRes = await fetch(`${internalBase}/bookings`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-service-name': 'events' },
+      body: JSON.stringify({
+        eventId: randomUUID(),
+        promoterId: randomUUID(),
+        venueId: venue.id,
+        firstDay: '2027-06-10',
+        lastDay: '2027-06-12',
+      }),
+    });
+    expect(overflowRes.status).toBe(400);
+    expect(overflowRes.headers.get('content-type')).toMatch(/^application\/problem\+json/);
+  });
 });
 
 describe('access control on /bookings', () => {
@@ -434,7 +466,7 @@ describe('access control on /bookings', () => {
       type: 'about:blank',
       title: 'Forbidden',
       status: 403,
-      detail: 'Only the events service may call this operation',
+      detail: 'Requires X-Service-Name',
     });
   });
 
