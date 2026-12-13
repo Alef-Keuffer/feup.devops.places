@@ -383,6 +383,17 @@ describe('DELETE /venues/{venueId} (deleteVenue)', () => {
     expect(await venueCount(id)).toBe(1);
   });
 
+  it.each(['events', 'tickets'])('answers 403 to X-Service-Name: %s, which it does not admit', async (service) => {
+    const id = await submitVenue();
+    const res = await fetch(`${internalBase}/venues/${id}`, {
+      method: 'DELETE',
+      headers: { 'x-service-name': service },
+    });
+    expect(res.status).toBe(403);
+    expect(await res.json()).toMatchObject({ type: 'about:blank', title: 'Forbidden', status: 403 });
+    expect(await venueCount(id)).toBe(1);
+  });
+
   it.each([randomUUID(), 'not-a-uuid'])('answers 404 when no Venue has the id %s', async (id) => {
     const res = await call('DELETE', `/venues/${id}`, await bearer('venue-manager'));
     expect(res.status).toBe(404);
@@ -459,6 +470,17 @@ describe.each([
   it("answers 403 to a venue-manager who isn't the Venue's Venue Manager", async () => {
     const id = await venueThatIs(from);
     const res = await call('POST', `/venues/${id}/${op}`, await bearer('venue-manager', otherVenueManagerId));
+    expect(res.status).toBe(403);
+    expect(await res.json()).toMatchObject({ type: 'about:blank', title: 'Forbidden', status: 403 });
+    expect(await listedNow(id)).toBe(from);
+  });
+
+  it.each(['events', 'tickets'])('answers 403 to X-Service-Name: %s, which it does not admit', async (service) => {
+    const id = await venueThatIs(from);
+    const res = await fetch(`${internalBase}/venues/${id}/${op}`, {
+      method: 'POST',
+      headers: { 'x-service-name': service },
+    });
     expect(res.status).toBe(403);
     expect(await res.json()).toMatchObject({ type: 'about:blank', title: 'Forbidden', status: 403 });
     expect(await listedNow(id)).toBe(from);
@@ -568,6 +590,12 @@ describe('GET /venues/{venueId}/availability (checkAvailability)', () => {
     });
     expect(res.status).toBe(403);
     expect(await res.json()).toMatchObject({ type: 'about:blank', title: 'Forbidden', status: 403 });
+  });
+
+  it.each([randomUUID(), 'not-a-uuid'])('answers 400 to a malformed query even when venueId is %s', async (id) => {
+    const res = await availability(id, 'firstDay=2027-07-10&lastDay=2027-07-09');
+    expect(res.status).toBe(400);
+    expect(await res.json()).toMatchObject({ type: 'about:blank', title: 'Bad Request', status: 400 });
   });
 
   it.each([randomUUID(), 'not-a-uuid'])('answers 404 when no Venue has the id %s', async (id) => {
