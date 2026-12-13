@@ -4,11 +4,14 @@ import { pathToFileURL } from 'node:url';
 import { Router, type Express } from 'express';
 import type pg from 'pg';
 import { createApps, type Routes } from './app.js';
+import { createBookingsRouter } from './bookings/routes.js';
+import { createVenueBookingsRouter } from './bookings/venue-routes.js';
 import { loadConfig, type Config } from './config.js';
 import { migrate } from './db/migrate.js';
 import { createPool } from './db/pool.js';
 import { healthRoutes } from './health.js';
 import { venueRoutes } from './venues/routes.js';
+import { startRatingsRefreshWorker } from './workers/refresh-ratings.js';
 
 export interface ShutdownWorker {
   /** Stops accepting new work and waits for work already being handled to finish. */
@@ -51,13 +54,19 @@ async function drainServer(server: Server): Promise<void> {
   }
 }
 
+const defaultRoutes = (pool: pg.Pool): Routes => ({
+  venues: Router().use(venueRoutes(pool), createVenueBookingsRouter(pool)),
+  bookings: createBookingsRouter(pool),
+});
+
 /**
- * Creates the pool, runs the startup migrations, then opens the public and internal listeners.
- * `routes` builds the Tracks B–E routers from the pool; unset routers stay empty placeholders.
+ * Creates the pool, runs the startup migrations, then opens the public and internal listeners
+ * and starts the cached Rating refresh worker.
+ * `routes` builds the Tracks B–E routers from the pool; by default Tracks B and C are mounted.
  */
 export async function start(
   config: Config,
-  routes: (pool: pg.Pool) => Routes = () => ({}),
+  routes: (pool: pg.Pool) => Routes = defaultRoutes,
   hooks: RuntimeHooks = {},
 ) {
   const pool = createPool(config.databaseUrl);
@@ -78,6 +87,10 @@ export async function start(
     });
     const publicServer = await listen(apps.public, config.publicPort);
     const internalServer = await listen(apps.internal, config.internalPort);
+    const ratingsWorker = startRatingsRefreshWorker(pool, {
+      reviewsUrl: config.reviewsUrl,
+      intervalMs: config.ratingsRefreshIntervalMs,
+    });
     let stopping: Promise<void> | undefined;
     return {
       pool,
@@ -92,7 +105,7 @@ export async function start(
         stopping = (async () => {
           await Promise.all([drainServer(publicServer), drainServer(internalServer)]);
           try {
-            await Promise.allSettled((hooks.workers ?? []).map((worker) => worker.stop()));
+            await Promise.allSettled([ratingsWorker, ...(hooks.workers ?? [])].map((worker) => worker.stop()));
           } finally {
             await pool.end();
           }
@@ -109,7 +122,7 @@ export async function start(
 if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
   // shortcut: console until Pino lands in Track E, replace then.
   try {
-    const running = await start(loadConfig(), (pool) => ({ venues: venueRoutes(pool) }));
+    const running = await start(loadConfig());
     const { public: pub, internal } = running;
     console.log(`Places listening: public ${JSON.stringify(pub.address())}, internal ${JSON.stringify(internal.address())}`);
     let signalHandled = false;
