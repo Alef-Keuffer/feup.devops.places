@@ -11,6 +11,7 @@ import { migrate } from './db/migrate.js';
 import { createPool } from './db/pool.js';
 import { healthRoutes } from './health.js';
 import { venueRoutes } from './venues/routes.js';
+import { logger } from './logger.js';
 import { startRatingsRefreshWorker } from './workers/refresh-ratings.js';
 
 export interface ShutdownWorker {
@@ -120,11 +121,10 @@ export async function start(
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
-  // shortcut: console until Pino lands in Track E, replace then.
   try {
     const running = await start(loadConfig());
     const { public: pub, internal } = running;
-    console.log(`Places listening: public ${JSON.stringify(pub.address())}, internal ${JSON.stringify(internal.address())}`);
+    logger.info({ publicAddress: pub.address(), internalAddress: internal.address() }, 'Places listeners started');
     let signalHandled = false;
     const shutdown = async () => {
       if (signalHandled) return;
@@ -138,7 +138,7 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
     process.once('SIGTERM', shutdown);
     process.once('SIGINT', shutdown);
   } catch (error) {
-    console.error(error);
+    logger.fatal({ err: error }, 'Places failed to start');
     process.exit(1);
   }
 }
