@@ -7,6 +7,7 @@ import { exportSPKI, generateKeyPair, SignJWT } from 'jose';
 import type pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createApps } from '../src/app.js';
+import { createClock } from '../src/clock.js';
 import { migrate } from '../src/db/migrate.js';
 import { createPool } from '../src/db/pool.js';
 import { venueRoutes } from '../src/venues/routes.js';
@@ -15,6 +16,10 @@ const issuer = 'https://auth.example.test';
 const audience = 'dcn-event-platform';
 const venueManagerId = '6f1c2b8e-3d4a-4f5b-9c6d-7e8f9a0b1c2d';
 const otherVenueManagerId = '0a9b8c7d-6e5f-4a3b-8c2d-1e0f9a8b7c6d';
+// 23:30 UTC on 2027-06-09 is already 00:30 on 2027-06-10 in Lisbon (UTC+1 in summer), so the app's
+// today is 2027-06-10 while a UTC date would still say 2027-06-09.
+const today = '2027-06-10';
+const clock = createClock(() => new Date('2027-06-09T23:30:00Z'));
 
 let container: StartedPostgreSqlContainer;
 let pool: pg.Pool;
@@ -39,7 +44,7 @@ beforeAll(async () => {
   privateKey = keys.privateKey;
   const apps = createApps({
     jwt: { issuer, audience, publicKeyPem: await exportSPKI(keys.publicKey) },
-    venues: venueRoutes(pool),
+    venues: venueRoutes(pool, clock),
   });
   publicBase = await listen(apps.public);
   internalBase = await listen(apps.internal);
@@ -91,6 +96,21 @@ async function submitVenue(sub = venueManagerId): Promise<string> {
   expect(res.status).toBe(201);
   return ((await res.json()) as { id: string }).id;
 }
+
+/** Inserts a Booking of the Venue from `firstDay` to `lastDay`, both included; requestBooking lands in Track C. */
+async function book(venueId: string, firstDay: string, lastDay: string) {
+  await pool.query(
+    `INSERT INTO booking (id, venue_id, event_id, promoter_id, days, amount)
+     VALUES ($1, $2, $3, $4, daterange($5::date, $6::date, '[]'), '800.00')`,
+    [randomUUID(), venueId, randomUUID(), randomUUID(), firstDay, lastDay],
+  );
+}
+
+const bookingCount = async (venueId: string) =>
+  (await pool.query<{ n: number }>('SELECT count(*)::int AS n FROM booking WHERE venue_id = $1', [venueId])).rows[0]!.n;
+
+const venueCount = async (id: string) =>
+  (await pool.query<{ n: number }>('SELECT count(*)::int AS n FROM venue WHERE id = $1', [id])).rows[0]!.n;
 
 describe('GET /venues/{venueId} (getVenue)', () => {
   it('returns a Listed Venue to any authenticated user, without rating while it is NULL', async () => {
@@ -294,5 +314,77 @@ describe('PATCH /venues/{venueId} (updateVenue)', () => {
     expect(res.headers.get('content-type')).toMatch(/^application\/problem\+json/);
     expect(await res.json()).toMatchObject({ type: 'about:blank', title: 'Bad Request', status: 400 });
     expect(await venueAt(id)).toEqual({ ...submission, id, venueManagerId, listed: true, roomCount: 2 });
+  });
+});
+
+describe('DELETE /venues/{venueId} (deleteVenue)', () => {
+  it('removes a Venue without Bookings and answers 204', async () => {
+    const id = await submitVenue();
+    const res = await call('DELETE', `/venues/${id}`, await bearer('venue-manager'));
+    expect(res.status).toBe(204);
+    expect(await res.text()).toBe('');
+    expect((await call('GET', `/venues/${id}`, await bearer('client'))).status).toBe(404);
+  });
+
+  it("removes a Venue whose Bookings have all ended, with its Bookings, by Lisbon's today", async () => {
+    const id = await submitVenue();
+    await book(id, '2027-05-01', '2027-05-03');
+    // Its last day was yesterday in Lisbon, though still today in UTC.
+    await book(id, '2027-06-01', '2027-06-09');
+    const res = await call('DELETE', `/venues/${id}`, await bearer('venue-manager'));
+    expect(res.status).toBe(204);
+    expect(await venueCount(id)).toBe(0);
+    expect(await bookingCount(id)).toBe(0);
+  });
+
+  it.each([
+    ['ends today', '2027-06-08', today],
+    ['started today', today, '2027-06-12'],
+    ['is under way', '2027-06-01', '2027-06-30'],
+    ['has not started', '2027-07-01', '2027-07-02'],
+  ])('answers 409 venue-has-bookings while a Booking %s, and keeps the Venue', async (_, firstDay, lastDay) => {
+    const id = await submitVenue();
+    await book(id, '2027-05-01', '2027-05-03');
+    await book(id, firstDay, lastDay);
+    const res = await call('DELETE', `/venues/${id}`, await bearer('venue-manager'));
+    expect(res.status).toBe(409);
+    expect(res.headers.get('content-type')).toMatch(/^application\/problem\+json/);
+    expect(await res.json()).toEqual({
+      type: '/problems/venue-has-bookings',
+      title: 'The Venue has Bookings that have not ended',
+      status: 409,
+    });
+    expect(await venueCount(id)).toBe(1);
+    expect(await bookingCount(id)).toBe(2);
+  });
+
+  it('answers 401 without a Bearer JWT', async () => {
+    const id = await submitVenue();
+    const res = await call('DELETE', `/venues/${id}`);
+    expect(res.status).toBe(401);
+    expect(await res.json()).toMatchObject({ type: 'about:blank', title: 'Unauthorized', status: 401 });
+    expect(await venueCount(id)).toBe(1);
+  });
+
+  it.each(['client', 'promoter', 'admin'])('answers 403 to the Venue Manager with only the %s role', async (roles) => {
+    const id = await submitVenue();
+    const res = await call('DELETE', `/venues/${id}`, await bearer(roles));
+    expect(res.status).toBe(403);
+    expect(await res.json()).toMatchObject({ type: 'about:blank', title: 'Forbidden', status: 403 });
+    expect(await venueCount(id)).toBe(1);
+  });
+
+  it("answers 403 to a venue-manager who isn't the Venue's Venue Manager", async () => {
+    const id = await submitVenue();
+    const res = await call('DELETE', `/venues/${id}`, await bearer('venue-manager', otherVenueManagerId));
+    expect(res.status).toBe(403);
+    expect(await res.json()).toMatchObject({ type: 'about:blank', title: 'Forbidden', status: 403 });
+    expect(await venueCount(id)).toBe(1);
+  });
+
+  it.each([randomUUID(), 'not-a-uuid'])('answers 404 when no Venue has the id %s', async (id) => {
+    const res = await call('DELETE', `/venues/${id}`, await bearer('venue-manager'));
+    expect(res.status).toBe(404);
+    expect(await res.json()).toMatchObject({ type: 'about:blank', title: 'Not Found', status: 404 });
   });
 });
