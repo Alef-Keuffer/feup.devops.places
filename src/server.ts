@@ -9,6 +9,7 @@ import { createVenueBookingsRouter } from './bookings/venue-routes.js';
 import { loadConfig, type Config } from './config.js';
 import { migrate } from './db/migrate.js';
 import { createPool } from './db/pool.js';
+import { startEventCancelledConsumer, type EventCancelledConsumer } from './messaging/event-cancelled-consumer.js';
 import { createOutboxRelay, type OutboxRelay } from './messaging/outbox-relay.js';
 import { createRabbitMQManager, type RabbitMQManager } from './messaging/rabbitmq.js';
 import { venueRoutes } from './venues/routes.js';
@@ -34,42 +35,58 @@ const defaultRoutes = (pool: pg.Pool): Routes => ({
  */
 export async function start(config: Config, routes: (pool: pg.Pool) => Routes = defaultRoutes) {
   const pool = createPool(config.databaseUrl);
+  let publicServer: Server | undefined;
+  let internalServer: Server | undefined;
+  let ratingsWorker: ReturnType<typeof startRatingsRefreshWorker> | undefined;
   let rabbitmq: RabbitMQManager | undefined;
+  let eventCancelledConsumer: EventCancelledConsumer | undefined;
   let outboxRelay: OutboxRelay | undefined;
   try {
     await migrate(pool);
     const apps = createApps({ jwt: config.jwt, ...routes(pool) });
-    const publicServer = await listen(apps.public, config.publicPort);
-    const internalServer = await listen(apps.internal, config.internalPort);
-    const ratingsWorker = startRatingsRefreshWorker(pool, {
+    publicServer = await listen(apps.public, config.publicPort);
+    internalServer = await listen(apps.internal, config.internalPort);
+    ratingsWorker = startRatingsRefreshWorker(pool, {
       reviewsUrl: config.reviewsUrl,
       intervalMs: config.ratingsRefreshIntervalMs,
     });
     if (config.rabbitmqUrl !== undefined) {
       rabbitmq = createRabbitMQManager({ url: config.rabbitmqUrl });
+      eventCancelledConsumer = await startEventCancelledConsumer(rabbitmq, pool);
       await rabbitmq.start();
       outboxRelay = createOutboxRelay({ pool, publisher: rabbitmq });
       outboxRelay.start();
     }
+    const pub = publicServer;
+    const internal = internalServer;
+    const worker = ratingsWorker;
     return {
       pool,
-      public: publicServer,
-      internal: internalServer,
+      public: pub,
+      internal,
       ...(rabbitmq !== undefined && { rabbitmq }),
       ...(outboxRelay !== undefined && { outboxRelay }),
+      ...(eventCancelledConsumer !== undefined && { eventCancelledConsumer }),
       // shortcut: closes without HTTP draining; Track E adds the full 10s SIGTERM drain (ADR-0012).
       async stop() {
-        await ratingsWorker.stop();
-        await Promise.all([close(publicServer), close(internalServer)]);
+        await worker.stop();
+        await Promise.all([close(pub), close(internal)]);
+        await eventCancelledConsumer?.stop();
         await outboxRelay?.stop();
         await rabbitmq?.close();
         await pool.end();
       },
     };
   } catch (error) {
+    await ratingsWorker?.stop().catch(() => {});
+    await Promise.all([
+      publicServer ? close(publicServer).catch(() => {}) : Promise.resolve(),
+      internalServer ? close(internalServer).catch(() => {}) : Promise.resolve(),
+    ]);
+    await eventCancelledConsumer?.stop().catch(() => {});
     await outboxRelay?.stop().catch(() => {});
     await rabbitmq?.close().catch(() => {});
-    await pool.end();
+    await pool.end().catch(() => {});
     throw error;
   }
 }
