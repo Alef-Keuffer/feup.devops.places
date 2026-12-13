@@ -1,20 +1,19 @@
 import { randomUUID } from 'node:crypto';
 import { Router, type RequestHandler } from 'express';
 import type pg from 'pg';
-import { ForbiddenError, requireRole } from '../auth/index.js';
+import { ForbiddenError, requireRole, requireUser } from '../auth/index.js';
 import { systemClock, type Clock } from '../clock.js';
 import { withTransaction } from '../db/pool.js';
 import { blank, Problem } from '../errors.js';
 import {
   deleteVenue,
+  findTakenDays,
   findVenue,
   hasBookingNotEnded,
   insertVenue,
   lockVenueManagerId,
   setListed,
-  takenDays,
   updateVenue,
-  venueExists,
 } from './repository.js';
 import { AvailabilityQuery, VenueChanges, VenueId, VenueSubmission } from './schemas.js';
 
@@ -34,15 +33,6 @@ async function lockOwnVenue(client: pg.PoolClient, id: string, callerId: string,
   if (venueManagerId === undefined) throw blank(404);
   if (venueManagerId !== callerId) throw new ForbiddenError(`Only the Venue's Venue Manager can ${action} it`);
 }
-
-/**
- * For operations whose `security` is `bearerAuth` alone: an Events or Tickets caller (`X-Service-Name`
- * on the internal listener) is authenticated but not allowed, so `403` (ADR-0011).
- */
-const requireUser: RequestHandler = (req, _res, next) => {
-  if (req.user === undefined) throw new ForbiddenError('Requires a Bearer JWT');
-  next();
-};
 
 /** `unlistVenue` and `relistVenue`: `409` with `alreadyType` when the Venue already is as asked. */
 const setListedRoute =
@@ -95,10 +85,10 @@ export function venueRoutes(pool: pg.Pool, clock: Clock = systemClock): Router {
       res.status(204).end();
     })
     .get('/:venueId/availability', requireUser, async (req, res) => {
-      const id = venueId(req.params.venueId);
       const { firstDay, lastDay } = AvailabilityQuery.parse(req.query);
-      if (!(await venueExists(pool, id))) throw blank(404);
-      const days = await takenDays(pool, id, firstDay, lastDay);
+      const id = venueId(req.params.venueId);
+      const days = await findTakenDays(pool, id, firstDay, lastDay);
+      if (days === undefined) throw blank(404);
       res.json({ available: days.length === 0, takenDays: days });
     })
     .post(
