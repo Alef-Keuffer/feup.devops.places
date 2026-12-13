@@ -4,22 +4,16 @@ import { buildBookingCancelledPayload, insertOutboxMessage } from '../bookings/o
 import { systemClock, type Clock } from '../clock.js';
 import { withTransaction } from '../db/pool.js';
 import { extractCorrelationId, parseEventCancelledMessage } from './envelope.js';
-import { RABBITMQ_TOPOLOGY, type MessagingLogger, type RabbitMQManager } from './rabbitmq.js';
+import {
+  createPinoMessagingLogger,
+  RABBITMQ_TOPOLOGY,
+  type MessagingLogger,
+  type RabbitMQManager,
+} from './rabbitmq.js';
 
 export const DEFAULT_EVENT_CANCELLED_PREFETCH = 10;
 
-// shortcut: console until Pino lands in Track E, replace then.
-const defaultLogger: MessagingLogger = {
-  info(msg, context) {
-    console.info(JSON.stringify({ level: 'info', msg, ...context }));
-  },
-  warn(msg, context) {
-    console.warn(JSON.stringify({ level: 'warn', msg, ...context }));
-  },
-  error(msg, context) {
-    console.error(JSON.stringify({ level: 'error', msg, ...context }));
-  },
-};
+const defaultLogger: MessagingLogger = createPinoMessagingLogger();
 
 interface DeletedBookingRow {
   id: string;

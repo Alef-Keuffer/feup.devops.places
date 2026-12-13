@@ -9,11 +9,32 @@ import { createVenueBookingsRouter } from './bookings/venue-routes.js';
 import { loadConfig, type Config } from './config.js';
 import { migrate } from './db/migrate.js';
 import { createPool } from './db/pool.js';
+import { healthRoutes } from './health.js';
+import { logger } from './logger.js';
 import { startEventCancelledConsumer, type EventCancelledConsumer } from './messaging/event-cancelled-consumer.js';
 import { createOutboxRelay, type OutboxRelay } from './messaging/outbox-relay.js';
-import { createRabbitMQManager, type RabbitMQManager } from './messaging/rabbitmq.js';
+import {
+  createPinoMessagingLogger,
+  createRabbitMQManager,
+  type RabbitMQManager,
+} from './messaging/rabbitmq.js';
+import { setOutboxPending, setRabbitmqConnected } from './metrics.js';
 import { venueRoutes } from './venues/routes.js';
 import { startRatingsRefreshWorker } from './workers/refresh-ratings.js';
+
+export interface ShutdownWorker {
+  /** Stops accepting new work and waits for work already being handled to finish. */
+  stop(): Promise<void>;
+}
+
+export interface RuntimeHooks {
+  /** Track D supplies this from the RabbitMQ connection/consumer state. */
+  rabbitmqConnected?: () => boolean;
+  /** Track D supplies its outbox relay and RabbitMQ consumer here. */
+  workers?: readonly ShutdownWorker[];
+}
+
+const HTTP_DRAIN_TIMEOUT_MS = 10_000;
 
 async function listen(app: Express, port: number): Promise<Server> {
   const server = app.listen(port);
@@ -21,7 +42,26 @@ async function listen(app: Express, port: number): Promise<Server> {
   return server;
 }
 
-const close = (server: Server) => new Promise<void>((resolve, reject) => server.close((e) => (e ? reject(e) : resolve())));
+function close(server: Server): Promise<void> {
+  return new Promise((resolve, reject) => server.close((error) => (error ? reject(error) : resolve())));
+}
+
+async function drainServer(server: Server): Promise<void> {
+  const closing = close(server);
+  let timeout: NodeJS.Timeout | undefined;
+  const drained = await Promise.race([
+    closing.then(() => true),
+    new Promise<false>((resolve) => {
+      timeout = setTimeout(() => resolve(false), HTTP_DRAIN_TIMEOUT_MS);
+      timeout.unref();
+    }),
+  ]);
+  if (timeout) clearTimeout(timeout);
+  if (!drained) {
+    server.closeAllConnections();
+    await closing;
+  }
+}
 
 const defaultRoutes = (pool: pg.Pool): Routes => ({
   venues: Router().use(venueRoutes(pool), createVenueBookingsRouter(pool)),
@@ -33,7 +73,11 @@ const defaultRoutes = (pool: pg.Pool): Routes => ({
  * and starts the cached Rating refresh worker.
  * `routes` builds the Tracks B–E routers from the pool; by default Tracks B and C are mounted.
  */
-export async function start(config: Config, routes: (pool: pg.Pool) => Routes = defaultRoutes) {
+export async function start(
+  config: Config,
+  routes: (pool: pg.Pool) => Routes = defaultRoutes,
+  hooks: RuntimeHooks = {},
+) {
   const pool = createPool(config.databaseUrl);
   let publicServer: Server | undefined;
   let internalServer: Server | undefined;
@@ -43,7 +87,19 @@ export async function start(config: Config, routes: (pool: pg.Pool) => Routes = 
   let outboxRelay: OutboxRelay | undefined;
   try {
     await migrate(pool);
-    const apps = createApps({ jwt: config.jwt, ...routes(pool) });
+    let draining = false;
+    const appRoutes = routes(pool);
+    const operational = Router()
+      .use(healthRoutes(pool, {
+        isDraining: () => draining,
+        rabbitmqConnected: hooks.rabbitmqConnected ?? (() => rabbitmq?.isConnected() ?? false),
+      }))
+      .use(appRoutes.operational ?? Router());
+    const apps = createApps({
+      jwt: config.jwt,
+      ...appRoutes,
+      operational,
+    });
     publicServer = await listen(apps.public, config.publicPort);
     internalServer = await listen(apps.internal, config.internalPort);
     ratingsWorker = startRatingsRefreshWorker(pool, {
@@ -51,15 +107,28 @@ export async function start(config: Config, routes: (pool: pg.Pool) => Routes = 
       intervalMs: config.ratingsRefreshIntervalMs,
     });
     if (config.rabbitmqUrl !== undefined) {
-      rabbitmq = createRabbitMQManager({ url: config.rabbitmqUrl });
-      eventCancelledConsumer = await startEventCancelledConsumer(rabbitmq, pool);
+      const messagingLogger = createPinoMessagingLogger(logger);
+      rabbitmq = createRabbitMQManager({
+        url: config.rabbitmqUrl,
+        logger: messagingLogger,
+        onStateChange: setRabbitmqConnected,
+      });
+      eventCancelledConsumer = await startEventCancelledConsumer(rabbitmq, pool, {
+        logger: messagingLogger,
+      });
       await rabbitmq.start();
-      outboxRelay = createOutboxRelay({ pool, publisher: rabbitmq });
+      outboxRelay = createOutboxRelay({
+        pool,
+        publisher: rabbitmq,
+        logger: messagingLogger,
+        onPendingCount: setOutboxPending,
+      });
       outboxRelay.start();
     }
     const pub = publicServer;
     const internal = internalServer;
     const worker = ratingsWorker;
+    let stopping: Promise<void> | undefined;
     return {
       pool,
       public: pub,
@@ -67,14 +136,30 @@ export async function start(config: Config, routes: (pool: pg.Pool) => Routes = 
       ...(rabbitmq !== undefined && { rabbitmq }),
       ...(outboxRelay !== undefined && { outboxRelay }),
       ...(eventCancelledConsumer !== undefined && { eventCancelledConsumer }),
-      // shortcut: closes without HTTP draining; Track E adds the full 10s SIGTERM drain (ADR-0012).
-      async stop() {
-        await worker.stop();
-        await Promise.all([close(pub), close(internal)]);
-        await eventCancelledConsumer?.stop();
-        await outboxRelay?.stop();
-        await rabbitmq?.close();
-        await pool.end();
+      get draining() {
+        return draining;
+      },
+      stop() {
+        if (stopping) return stopping;
+        draining = true;
+        stopping = (async () => {
+          await Promise.all([drainServer(pub), drainServer(internal)]);
+          try {
+            await Promise.allSettled([worker, ...(hooks.workers ?? [])].map((w) => w.stop()));
+            await eventCancelledConsumer?.stop().catch((err) =>
+              logger.warn({ err }, 'Error stopping EventCancelled consumer'),
+            );
+            await outboxRelay?.stop().catch((err) =>
+              logger.warn({ err }, 'Error stopping OutboxRelay'),
+            );
+            await rabbitmq?.close().catch((err) =>
+              logger.warn({ err }, 'Error closing RabbitMQManager'),
+            );
+          } finally {
+            await pool.end();
+          }
+        })();
+        return stopping;
       },
     };
   } catch (error) {
@@ -92,31 +177,27 @@ export async function start(config: Config, routes: (pool: pg.Pool) => Routes = 
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
-  // shortcut: console until Pino lands in Track E, replace then.
   try {
-    const service = await start(loadConfig());
-    console.log(
-      `Places listening: public ${JSON.stringify(service.public.address())}, internal ${JSON.stringify(service.internal.address())}`,
-    );
-
-    let shuttingDown = false;
+    const running = await start(loadConfig());
+    const { public: pub, internal } = running;
+    logger.info({ publicAddress: pub.address(), internalAddress: internal.address() }, 'Places listeners started');
+    let signalHandled = false;
     const shutdown = async (signal: string) => {
-      if (shuttingDown) return;
-      shuttingDown = true;
-      console.log(`Received ${signal}; shutting down Places`);
+      if (signalHandled) return;
+      signalHandled = true;
+      logger.info({ signal }, 'Received shutdown signal; draining Places');
       try {
-        await service.stop();
+        await running.stop();
         process.exit(0);
       } catch (error) {
-        console.error(error);
+        logger.error({ err: error }, 'Error during Places shutdown');
         process.exit(1);
       }
     };
-
     process.once('SIGTERM', () => void shutdown('SIGTERM'));
     process.once('SIGINT', () => void shutdown('SIGINT'));
   } catch (error) {
-    console.error(error);
+    logger.fatal({ err: error }, 'Places failed to start');
     process.exit(1);
   }
 }

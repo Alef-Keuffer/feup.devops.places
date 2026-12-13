@@ -2,6 +2,7 @@ import type { Options } from 'amqplib';
 import type pg from 'pg';
 import { prepareOutgoingMessage, type OutgoingMessageType } from './envelope.js';
 import {
+  createPinoMessagingLogger,
   DEFAULT_CONFIRM_TIMEOUT_MS,
   RABBITMQ_TOPOLOGY,
   type MessagingLogger,
@@ -11,18 +12,7 @@ export const OUTBOX_RELAY_LOCK_NAME = 'places_outbox_relay';
 export const DEFAULT_OUTBOX_POLL_INTERVAL_MS = 1_000;
 export const DEFAULT_OUTBOX_BATCH_SIZE = 50;
 
-// shortcut: console until Pino lands in Track E, replace then.
-const defaultLogger: MessagingLogger = {
-  info(msg, context) {
-    console.info(JSON.stringify({ level: 'info', msg, ...context }));
-  },
-  warn(msg, context) {
-    console.warn(JSON.stringify({ level: 'warn', msg, ...context }));
-  },
-  error(msg, context) {
-    console.error(JSON.stringify({ level: 'error', msg, ...context }));
-  },
-};
+const defaultLogger: MessagingLogger = createPinoMessagingLogger();
 
 export interface OutboxRow {
   seq: string;

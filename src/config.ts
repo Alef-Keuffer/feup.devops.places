@@ -18,6 +18,7 @@ const Env = z
     REVIEWS_URL: optional(z.url()),
     RATINGS_REFRESH_INTERVAL_MS: optional(z.coerce.number().int().min(1)).default(300_000),
     RABBITMQ_URL: optional(z.url({ protocol: /^amqps?$/ })),
+    LOKI_URL: optional(z.url()),
   })
   .refine((env) => env.JWKS_URI !== undefined || env.JWT_PUBLIC_KEY_PEM !== undefined, {
     message: 'Set JWKS_URI or JWT_PUBLIC_KEY_PEM',
@@ -27,6 +28,7 @@ const Env = z
     databaseUrl: env.DATABASE_URL,
     publicPort: env.PUBLIC_PORT,
     internalPort: env.INTERNAL_PORT,
+    ...(env.LOKI_URL !== undefined && { lokiUrl: env.LOKI_URL }),
     jwt: {
       ...(env.JWKS_URI !== undefined && { jwksUri: env.JWKS_URI }),
       issuer: env.JWT_ISSUER,
