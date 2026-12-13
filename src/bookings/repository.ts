@@ -49,6 +49,53 @@ function mapBookingRow(row: BookingRow): Booking {
   };
 }
 
+async function assertVenueManager(
+  queryable: Pick<pg.Pool, 'query'>,
+  venueId: string,
+  callerId: string,
+): Promise<void> {
+  const { rows } = await queryable.query<VenueManagerRow>('SELECT venue_manager_id FROM venue WHERE id = $1', [
+    venueId,
+  ]);
+  const venue = rows[0];
+  if (venue === undefined) {
+    throw blank(404);
+  }
+  if (venue.venue_manager_id !== callerId) {
+    throw new ForbiddenError('Only the Venue Manager of this Venue may call this operation');
+  }
+}
+
+async function deleteActiveBookingAndEnqueue(
+  client: pg.PoolClient,
+  existing: ExistingBookingRow,
+  params: {
+    today: string;
+    cancelledBy: 'events' | 'venue-manager';
+    reason?: string;
+    correlationId: string | null;
+  },
+): Promise<void> {
+  if (existing.last_day < params.today) {
+    throw new Problem(409, '/problems/booking-ended', 'The Booking has ended');
+  }
+
+  await client.query('DELETE FROM booking WHERE id = $1', [existing.id]);
+
+  await insertOutboxMessage(client, {
+    type: 'BookingCancelled',
+    payload: buildBookingCancelledPayload({
+      bookingId: existing.id,
+      eventId: existing.event_id,
+      promoterId: existing.promoter_id,
+      venueId: existing.venue_id,
+      cancelledBy: params.cancelledBy,
+      ...(params.reason !== undefined && { reason: params.reason }),
+    }),
+    correlationId: params.correlationId,
+  });
+}
+
 /**
  * Creates a Booking (or performs an atomic Rebooking when `replacesBookingId` is set)
  * and writes its outbox message(s) in a single PostgreSQL transaction.
@@ -85,21 +132,9 @@ export async function createBooking(
       if (existing === undefined) {
         throw new Problem(422, '/problems/unknown-booking', 'No such Booking');
       }
-      if (existing.last_day < today) {
-        throw new Problem(409, '/problems/booking-ended', 'The Booking has ended');
-      }
-
-      await client.query('DELETE FROM booking WHERE id = $1', [existing.id]);
-
-      await insertOutboxMessage(client, {
-        type: 'BookingCancelled',
-        payload: buildBookingCancelledPayload({
-          bookingId: existing.id,
-          eventId: existing.event_id,
-          promoterId: existing.promoter_id,
-          venueId: existing.venue_id,
-          cancelledBy: 'events',
-        }),
+      await deleteActiveBookingAndEnqueue(client, existing, {
+        today,
+        cancelledBy: 'events',
         correlationId,
       });
     }
@@ -201,22 +236,10 @@ export async function cancelBooking(
     if (existing === undefined) {
       throw blank(404);
     }
-    if (existing.last_day < today) {
-      throw new Problem(409, '/problems/booking-ended', 'The Booking has ended');
-    }
-
-    await client.query('DELETE FROM booking WHERE id = $1', [existing.id]);
-
-    await insertOutboxMessage(client, {
-      type: 'BookingCancelled',
-      payload: buildBookingCancelledPayload({
-        bookingId: existing.id,
-        eventId: existing.event_id,
-        promoterId: existing.promoter_id,
-        venueId: existing.venue_id,
-        cancelledBy: 'events',
-        ...(reason !== undefined && { reason }),
-      }),
+    await deleteActiveBookingAndEnqueue(client, existing, {
+      today,
+      cancelledBy: 'events',
+      ...(reason !== undefined && { reason }),
       correlationId,
     });
   });
@@ -227,14 +250,7 @@ export async function cancelBooking(
  * and is managed by `callerId`.
  */
 export async function listVenueBookings(pool: pg.Pool, venueId: string, callerId: string): Promise<Booking[]> {
-  const venueResult = await pool.query<VenueManagerRow>('SELECT venue_manager_id FROM venue WHERE id = $1', [venueId]);
-  const venue = venueResult.rows[0];
-  if (venue === undefined) {
-    throw blank(404);
-  }
-  if (venue.venue_manager_id !== callerId) {
-    throw new ForbiddenError('Only the Venue Manager of this Venue may call this operation');
-  }
+  await assertVenueManager(pool, venueId, callerId);
 
   const { rows } = await pool.query<BookingRow>(
     `SELECT id,
@@ -269,16 +285,7 @@ export async function cancelVenueBooking(
   const today = clock.today();
 
   await withTransaction(pool, async (client) => {
-    const venueResult = await client.query<VenueManagerRow>('SELECT venue_manager_id FROM venue WHERE id = $1', [
-      venueId,
-    ]);
-    const venue = venueResult.rows[0];
-    if (venue === undefined) {
-      throw blank(404);
-    }
-    if (venue.venue_manager_id !== callerId) {
-      throw new ForbiddenError('Only the Venue Manager of this Venue may call this operation');
-    }
+    await assertVenueManager(client, venueId, callerId);
 
     const existingResult = await client.query<ExistingBookingRow>(
       `SELECT id,
@@ -295,22 +302,10 @@ export async function cancelVenueBooking(
     if (existing === undefined) {
       throw blank(404);
     }
-    if (existing.last_day < today) {
-      throw new Problem(409, '/problems/booking-ended', 'The Booking has ended');
-    }
-
-    await client.query('DELETE FROM booking WHERE id = $1', [existing.id]);
-
-    await insertOutboxMessage(client, {
-      type: 'BookingCancelled',
-      payload: buildBookingCancelledPayload({
-        bookingId: existing.id,
-        eventId: existing.event_id,
-        promoterId: existing.promoter_id,
-        venueId: existing.venue_id,
-        cancelledBy: 'venue-manager',
-        ...(reason !== undefined && { reason }),
-      }),
+    await deleteActiveBookingAndEnqueue(client, existing, {
+      today,
+      cancelledBy: 'venue-manager',
+      ...(reason !== undefined && { reason }),
       correlationId,
     });
   });

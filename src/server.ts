@@ -9,7 +9,7 @@ import { createVenueBookingsRouter } from './bookings/venue-routes.js';
 import { loadConfig, type Config } from './config.js';
 import { migrate } from './db/migrate.js';
 import { createPool } from './db/pool.js';
-import { startRatingsRefreshWorker } from './ratings/refresh.js';
+import { startRatingsRefreshWorker } from './workers/refresh-ratings.js';
 
 async function listen(app: Express, port: number): Promise<Server> {
   const server = app.listen(port);

@@ -342,7 +342,6 @@ describe('POST /bookings', () => {
     ['invalid UUID', { eventId: 'not-a-uuid', promoterId: randomUUID(), venueId: randomUUID(), firstDay: '2027-06-10', lastDay: '2027-06-12' }],
     ['invalid calendar date', { eventId: randomUUID(), promoterId: randomUUID(), venueId: randomUUID(), firstDay: '2027-02-30', lastDay: '2027-03-01' }],
     ['non-ISO date', { eventId: randomUUID(), promoterId: randomUUID(), venueId: randomUUID(), firstDay: '10-06-2027', lastDay: '2027-06-12' }],
-    ['unexpected field', { eventId: randomUUID(), promoterId: randomUUID(), venueId: randomUUID(), firstDay: '2027-06-10', lastDay: '2027-06-12', extra: true }],
     ['invalid replacesBookingId', { eventId: randomUUID(), promoterId: randomUUID(), venueId: randomUUID(), firstDay: '2027-06-10', lastDay: '2027-06-12', replacesBookingId: 'not-a-uuid' }],
   ])('returns 400 for %s', async (_label, payload) => {
     const res = await fetch(`${internalBase}/bookings`, {

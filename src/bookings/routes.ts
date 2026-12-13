@@ -25,7 +25,7 @@ export const requireEventsService: RequestHandler = (req, _res, next) => {
   next();
 };
 
-function readCorrelationId(req: Request): string | null {
+export function readCorrelationId(req: Request): string | null {
   const header = req.header('x-correlation-id');
   return header !== undefined && header !== '' ? header : null;
 }

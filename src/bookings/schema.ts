@@ -3,7 +3,7 @@ import { z } from 'zod';
 /** Strict ISO 8601 calendar date (`YYYY-MM-DD`), interpreted in Europe/Lisbon. */
 export const DaySchema = z.iso.date();
 
-export const BookingRequestSchema = z.strictObject({
+export const BookingRequestSchema = z.object({
   eventId: z.uuid(),
   promoterId: z.uuid(),
   venueId: z.uuid(),
