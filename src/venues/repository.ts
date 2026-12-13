@@ -94,7 +94,7 @@ export async function findVenue(db: Db, id: string): Promise<Venue | undefined> 
 
 /**
  * Locks the Venue's row until the transaction ends and returns its Venue Manager, or `undefined` when
- * no Venue has this id. Run it inside `withTransaction` so the ownership check and the change that
+ * no Venue has this id. Run it inside `withTransaction` so the Venue Manager check and the change that
  * follows see the same row.
  */
 export async function lockVenueManagerId(db: Db, id: string): Promise<string | undefined> {
@@ -108,7 +108,7 @@ export async function lockVenueManagerId(db: Db, id: string): Promise<string | u
 /** Sets each given detail; lists replace the stored list whole. */
 export async function updateVenue(db: Db, id: string, changes: VenueChanges): Promise<void> {
   // Column names come from this fixed list, never from the request; every value is a parameter.
-  const columns: [column: string, value: unknown][] = [];
+  const columns: [column: string, value: unknown, cast?: string][] = [];
   if (changes.name !== undefined) columns.push(['name', changes.name]);
   if (changes.address !== undefined) {
     columns.push(['street', changes.address.street], ['postal_code', changes.address.postalCode], ['city', changes.address.city]);
@@ -120,10 +120,12 @@ export async function updateVenue(db: Db, id: string, changes: VenueChanges): Pr
   if (changes.area !== undefined) columns.push(['area', changes.area]);
   if (changes.pricePerDay !== undefined) columns.push(['price_per_day', changes.pricePerDay]);
   if (changes.type !== undefined) columns.push(['type', changes.type]);
-  if (changes.images !== undefined) columns.push(['images', JSON.stringify(changes.images)]);
-  if (changes.equipment !== undefined) columns.push(['equipment', JSON.stringify(changes.equipment)]);
-  if (changes.rooms !== undefined) columns.push(['rooms', JSON.stringify(changes.rooms)]);
+  if (changes.images !== undefined) columns.push(['images', JSON.stringify(changes.images), '::jsonb']);
+  if (changes.equipment !== undefined) columns.push(['equipment', JSON.stringify(changes.equipment), '::jsonb']);
+  if (changes.rooms !== undefined) columns.push(['rooms', JSON.stringify(changes.rooms), '::jsonb']);
 
-  const set = columns.map(([column], i) => `${column} = $${i + 2}`).join(', ');
+  if (columns.length === 0) return;
+
+  const set = columns.map(([column, , cast = ''], i) => `${column} = $${i + 2}${cast}`).join(', ');
   await db.query(`UPDATE venue SET ${set} WHERE id = $1`, [id, ...columns.map(([, value]) => value)]);
 }
