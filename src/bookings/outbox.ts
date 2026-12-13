@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type pg from 'pg';
+import { requestLogger } from '../logger.js';
 
 export type OutboxMessageType = 'BookingConfirmed' | 'BookingCancelled';
 
@@ -65,9 +66,18 @@ export async function insertOutboxMessage(
   client: pg.PoolClient,
   params: InsertOutboxMessageParams,
 ): Promise<void> {
+  const messageId = randomUUID();
   await client.query(
     `INSERT INTO outbox (message_id, type, payload, correlation_id, occurred_at)
      VALUES ($1, $2, $3::jsonb, $4, NOW())`,
-    [randomUUID(), params.type, JSON.stringify(params.payload), params.correlationId],
+    [messageId, params.type, JSON.stringify(params.payload), params.correlationId],
+  );
+  requestLogger().info(
+    {
+      messageId,
+      type: params.type,
+      ...(params.correlationId !== null && { correlationId: params.correlationId }),
+    },
+    'Wrote outbox message',
   );
 }
