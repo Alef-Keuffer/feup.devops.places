@@ -1,0 +1,107 @@
+import { readFileSync } from 'node:fs';
+import { describe, expect, it } from 'vitest';
+import { loadConfig } from '../src/config.js';
+
+const fromRepo = (relativePath: string) => readFileSync(new URL(`../${relativePath}`, import.meta.url), 'utf8');
+
+function parseDotEnv(content: string): Record<string, string> {
+  const env: Record<string, string> = {};
+  for (const rawLine of content.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith('#')) continue;
+    const eq = line.indexOf('=');
+    if (eq === -1) continue;
+    env[line.slice(0, eq).trim()] = line.slice(eq + 1).trim();
+  }
+  return env;
+}
+
+describe('E.3 container, Compose, observability, and secrets configuration', () => {
+  it('ships a multi-stage Node 24 Alpine Dockerfile running as non-root node user', () => {
+    const dockerfile = fromRepo('Dockerfile');
+    expect(dockerfile).toMatch(/FROM node:24-alpine AS builder/);
+    expect(dockerfile).toMatch(/FROM node:24-alpine AS runtime/);
+    expect(dockerfile).toContain('npm run build');
+    expect(dockerfile).toContain('npm ci --omit=dev');
+    expect(dockerfile).toContain('COPY --from=builder /app/dist ./dist');
+    expect(dockerfile).toContain('COPY migrations ./migrations');
+    expect(dockerfile).toMatch(/^\s*USER node\s*$/m);
+    expect(dockerfile).toContain('CMD ["node", "dist/server.js"]');
+  });
+
+  it('configures dual-port Nginx with active health failover on both upstreams', () => {
+    const nginx = fromRepo('nginx/nginx.conf');
+    expect(nginx).toMatch(/upstream places_public\s*\{[\s\S]*places-1:3000 max_fails=1 fail_timeout=5s;[\s\S]*places-2:3000 max_fails=1 fail_timeout=5s;/);
+    expect(nginx).toMatch(/upstream places_internal\s*\{[\s\S]*places-1:3001 max_fails=1 fail_timeout=5s;[\s\S]*places-2:3001 max_fails=1 fail_timeout=5s;/);
+    expect(nginx).toContain('proxy_next_upstream error timeout http_502 http_503 http_504');
+    expect(nginx).toMatch(/listen 8080;[\s\S]*proxy_pass http:\/\/places_public;/);
+    expect(nginx).toMatch(/listen 8081;[\s\S]*proxy_pass http:\/\/places_internal;/);
+  });
+
+  it('defines standalone HA Compose services, named volumes, and zero hardcoded credentials', () => {
+    const compose = fromRepo('docker-compose.yml');
+
+    for (const volume of ['postgres_data:', 'rabbitmq_data:', 'loki_data:', 'grafana_data:']) {
+      expect(compose).toContain(volume);
+    }
+    for (const service of ['postgres:', 'rabbitmq:', 'places-1:', 'places-2:', 'nginx:', 'prometheus:', 'loki:', 'grafana:']) {
+      expect(compose).toContain(service);
+    }
+    expect(compose).toContain('image: postgres:17-alpine');
+    expect(compose).toContain('image: rabbitmq:4-management-alpine');
+    expect(compose).toContain('restart: on-failure');
+    expect(compose).toContain('/health/ready');
+    expect(compose).toContain('LOKI_URL: http://loki:3100');
+
+    // Secrets hygiene: every credential in Compose comes from env interpolation.
+    expect(compose).toContain('POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}');
+    expect(compose).toContain('RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD}');
+    expect(compose).toContain('GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD}');
+    expect(compose).not.toMatch(/POSTGRES_PASSWORD:\s*[^$\s]/);
+    expect(compose).not.toMatch(/RABBITMQ_DEFAULT_PASS:\s*[^$\s]/);
+    expect(compose).not.toMatch(/GF_SECURITY_ADMIN_PASSWORD:\s*[^$\s]/);
+  });
+
+  it('configures Prometheus 5s direct replica scrapes and Grafana datasources + dashboard JSON', () => {
+    const prometheus = fromRepo('observability/prometheus/prometheus.yml');
+    expect(prometheus).toContain('scrape_interval: 5s');
+    expect(prometheus).toContain('places-1:3001');
+    expect(prometheus).toContain('places-2:3001');
+    expect(prometheus).not.toContain('nginx');
+
+    const datasources = fromRepo('observability/grafana/provisioning/datasources/datasources.yml');
+    expect(datasources).toContain('url: http://prometheus:9090');
+    expect(datasources).toContain('url: http://loki:3100');
+
+    const dashboardsProvisioning = fromRepo('observability/grafana/provisioning/dashboards/dashboards.yml');
+    expect(dashboardsProvisioning).toContain('path: /etc/grafana/dashboards');
+
+    const dashboard = JSON.parse(fromRepo('observability/grafana/dashboards/places-overview.json')) as {
+      panels: Array<{ title: string; type: string; targets?: Array<{ expr?: string }> }>;
+    };
+    const exprs = dashboard.panels.flatMap((panel) => (panel.targets ?? []).map((t) => t.expr ?? ''));
+    expect(exprs.some((expr) => expr.includes('http_requests_total'))).toBe(true);
+    expect(exprs.some((expr) => expr.includes('http_request_errors_total'))).toBe(true);
+    expect(exprs.some((expr) => expr.includes('histogram_quantile(0.95') && expr.includes('http_request_duration_seconds_bucket'))).toBe(true);
+    expect(exprs.some((expr) => expr.includes('places_outbox_pending'))).toBe(true);
+    expect(dashboard.panels.some((panel) => panel.type === 'logs' && (panel.targets ?? []).some((t) => (t.expr ?? '').includes('{application="places"}')))).toBe(true);
+  });
+
+  it('keeps .env ignored and provides a valid .env.example pointing at Group 4 live JWKS/issuer', () => {
+    const gitignore = fromRepo('.gitignore');
+    expect(gitignore.split(/\r?\n/)).toContain('.env');
+
+    const env = parseDotEnv(fromRepo('.env.example'));
+    expect(env.POSTGRES_USER).toBeTruthy();
+    expect(env.POSTGRES_PASSWORD).toBeTruthy();
+    expect(env.POSTGRES_DB).toBeTruthy();
+    expect(env.RABBITMQ_USER).toBeTruthy();
+    expect(env.RABBITMQ_PASSWORD).toBeTruthy();
+    expect(env.JWT_PUBLIC_KEY_PEM).toBe('');
+
+    const config = loadConfig(env);
+    expect(config.jwt.audience).toBe('dcn-event-platform');
+    expect(config.jwt.issuer).toMatch(/^https:\/\/.+\.execute-api\..+\.amazonaws\.com$/);
+    expect(config.jwt.jwksUri).toBe(`${config.jwt.issuer}/.well-known/jwks.json`);
+  });
+});
