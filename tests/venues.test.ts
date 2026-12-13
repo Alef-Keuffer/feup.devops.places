@@ -575,3 +575,339 @@ describe('GET /venues/{venueId}/availability (checkAvailability)', () => {
     expect(await res.json()).toMatchObject({ type: 'about:blank', title: 'Not Found', status: 404 });
   });
 });
+
+describe('GET /venues (searchVenues)', () => {
+  /** A city no other test uses: the tests share one database, so each search filters on its own city. */
+  const newCity = () => `City ${randomUUID()}`;
+
+  /** Submits a Listed Venue in `city`, with `changes` over the sample submission, and returns its id. */
+  async function venueIn(city: string, changes: Partial<typeof submission> = {}): Promise<string> {
+    const body = { ...submission, ...changes, address: { ...submission.address, city } };
+    const res = await call('POST', '/venues', await bearer('venue-manager'), body);
+    expect(res.status).toBe(201);
+    return ((await res.json()) as { id: string }).id;
+  }
+
+  // refreshRatings lands in Track C, so set the Rating here.
+  const rate = (id: string, rating: number) =>
+    pool.query('UPDATE venue SET rating_average = $2, rating_stamped_at = now() WHERE id = $1', [id, rating]);
+
+  const search = async (query: Record<string, string>, authorization?: string) =>
+    call('GET', `/venues?${new URLSearchParams(query)}`, authorization ?? (await bearer('promoter')));
+
+  /** The ids `searchVenues` returns for `query`, which must answer `200`. */
+  async function found(query: Record<string, string>): Promise<string[]> {
+    const res = await search(query);
+    expect(res.status).toBe(200);
+    return ((await res.json()) as { id: string }[]).map((v) => v.id);
+  }
+
+  /** Whether a lone Venue in `city` matches `days` consecutive free days from `from` to `to`. */
+  const matches = async (city: string, from: string, to: string, days: number) =>
+    (await found({ city, from, to, days: String(days) })).length === 1;
+
+  describe('US-1 (Delivery 1 report)', () => {
+    // A Listed Venue in Porto for 300 people at 800 EUR per day, with Bookings on 3–5 June and 9–10 June 2027.
+    const filters = { minCapacity: '200', maxPricePerDay: '1000.00', from: '2027-06-01', to: '2027-06-12' };
+    let city: string;
+    let id: string;
+    beforeAll(async () => {
+      city = newCity();
+      id = await venueIn(city, { capacity: 300, pricePerDay: '800.00' });
+      await book(id, '2027-06-03', '2027-06-05');
+      await book(id, '2027-06-09', '2027-06-10');
+    });
+
+    it('matches 3 consecutive days between 1 and 12 June, because 6–8 June are free', async () => {
+      expect(await found({ ...filters, city, days: '3' })).toEqual([id]);
+    });
+
+    it('does not match 4 consecutive days, because its longest free stretch is 3 days', async () => {
+      expect(await found({ ...filters, city, days: '4' })).toEqual([]);
+    });
+  });
+
+  it('returns the matching Venues as Venue objects with roomCount, without rating while it is NULL', async () => {
+    const city = newCity();
+    const id = await venueIn(city);
+    const res = await search({ city });
+    expect(res.status).toBe(200);
+    expect(res.headers.get('content-type')).toMatch(/^application\/json/);
+    const venues = (await res.json()) as object[];
+    expect(venues).toEqual([
+      { ...submission, address: { ...submission.address, city }, id, venueManagerId, listed: true, roomCount: 2 },
+    ]);
+    expect(venues[0]).not.toHaveProperty('rating');
+  });
+
+  it('returns every Listed Venue when no filter is given, ordered by name', async () => {
+    const city = newCity();
+    const b = await venueIn(city, { name: 'B' });
+    const a = await venueIn(city, { name: 'A' });
+    const ids = await found({});
+    expect(ids).toEqual(expect.arrayContaining([a, b]));
+    expect(ids.indexOf(a)).toBeLessThan(ids.indexOf(b));
+  });
+
+  it('leaves out Unlisted Venues, with or without filters', async () => {
+    const city = newCity();
+    const listed = await venueIn(city);
+    const unlisted = await venueIn(city);
+    expect((await call('POST', `/venues/${unlisted}/unlist`, await bearer('venue-manager'))).status).toBe(204);
+    expect(await found({ city })).toEqual([listed]);
+    expect(await found({ city, from: '2027-06-01', to: '2027-06-12', days: '3' })).toEqual([listed]);
+    expect(await found({})).not.toContain(unlisted);
+  });
+
+  describe('N consecutive free days', () => {
+    it('matches a Venue without Bookings on any window, up to its whole length', async () => {
+      const city = newCity();
+      await venueIn(city);
+      expect(await matches(city, '2027-06-01', '2027-06-05', 5)).toBe(true);
+      expect(await matches(city, '2027-06-01', '2027-06-01', 1)).toBe(true);
+    });
+
+    it('does not add up free days split by Bookings: the gaps must each be long enough', async () => {
+      const city = newCity();
+      const id = await venueIn(city);
+      // Free inside 1–10 June: 3–4 and 7–8, four days but never three in a row.
+      await book(id, '2027-06-01', '2027-06-02');
+      await book(id, '2027-06-05', '2027-06-06');
+      await book(id, '2027-06-09', '2027-06-10');
+      expect(await matches(city, '2027-06-01', '2027-06-10', 2)).toBe(true);
+      expect(await matches(city, '2027-06-01', '2027-06-10', 3)).toBe(false);
+    });
+
+    it('finds a one-day gap between two Bookings, and no gap between adjacent ones', async () => {
+      const gap = newCity();
+      const withGap = await venueIn(gap);
+      await book(withGap, '2027-06-03', '2027-06-04');
+      await book(withGap, '2027-06-06', '2027-06-07');
+      expect(await matches(gap, '2027-06-03', '2027-06-07', 1)).toBe(true);
+
+      const adjacent = newCity();
+      const withoutGap = await venueIn(adjacent);
+      await book(withoutGap, '2027-06-03', '2027-06-04');
+      await book(withoutGap, '2027-06-05', '2027-06-07');
+      expect(await matches(adjacent, '2027-06-03', '2027-06-07', 1)).toBe(false);
+    });
+
+    it('does not match when Bookings cover the whole window, in one piece or adjacent pieces', async () => {
+      const one = newCity();
+      await book(await venueIn(one), '2027-05-20', '2027-06-20');
+      expect(await matches(one, '2027-06-01', '2027-06-10', 1)).toBe(false);
+
+      const pieces = newCity();
+      const id = await venueIn(pieces);
+      await book(id, '2027-06-01', '2027-06-04');
+      await book(id, '2027-06-05', '2027-06-05');
+      await book(id, '2027-06-06', '2027-06-10');
+      expect(await matches(pieces, '2027-06-01', '2027-06-10', 1)).toBe(false);
+    });
+
+    it('matches an exact fit: a gap of exactly N days between Bookings', async () => {
+      const city = newCity();
+      const id = await venueIn(city);
+      await book(id, '2027-06-01', '2027-06-02');
+      await book(id, '2027-06-06', '2027-06-07');
+      // 3–5 June are free.
+      expect(await matches(city, '2027-06-01', '2027-06-07', 3)).toBe(true);
+      expect(await matches(city, '2027-06-01', '2027-06-07', 4)).toBe(false);
+    });
+
+    it('counts the free days at the start of the window, from its first day', async () => {
+      const city = newCity();
+      await book(await venueIn(city), '2027-06-04', '2027-06-10');
+      // 1–3 June are free; 31 May is outside the window and does not count.
+      expect(await matches(city, '2027-06-01', '2027-06-10', 3)).toBe(true);
+      expect(await matches(city, '2027-06-01', '2027-06-10', 4)).toBe(false);
+    });
+
+    it('counts the free days at the end of the window, up to its last day', async () => {
+      const city = newCity();
+      await book(await venueIn(city), '2027-06-01', '2027-06-07');
+      // 8–10 June are free; 11 June is outside the window and does not count.
+      expect(await matches(city, '2027-06-01', '2027-06-10', 3)).toBe(true);
+      expect(await matches(city, '2027-06-01', '2027-06-10', 4)).toBe(false);
+    });
+
+    it('takes only the inside part of Bookings that cross the first or last day', async () => {
+      const city = newCity();
+      const id = await venueIn(city);
+      await book(id, '2027-05-25', '2027-06-02');
+      await book(id, '2027-06-09', '2027-06-15');
+      // 3–8 June are free.
+      expect(await matches(city, '2027-06-01', '2027-06-10', 6)).toBe(true);
+      expect(await matches(city, '2027-06-01', '2027-06-10', 7)).toBe(false);
+    });
+
+    it('treats a Booking on the first or last day of the window as taking that day', async () => {
+      const city = newCity();
+      const id = await venueIn(city);
+      await book(id, '2027-06-01', '2027-06-01');
+      await book(id, '2027-06-05', '2027-06-05');
+      // 2–4 June are free.
+      expect(await matches(city, '2027-06-01', '2027-06-05', 3)).toBe(true);
+      expect(await matches(city, '2027-06-01', '2027-06-05', 4)).toBe(false);
+    });
+
+    it('ignores Bookings outside the window and other Venues’ Bookings', async () => {
+      const city = newCity();
+      const id = await venueIn(city);
+      await book(id, '2027-05-01', '2027-05-31');
+      await book(id, '2027-06-11', '2027-06-30');
+      await book(await venueIn(newCity()), '2027-06-01', '2027-06-10');
+      expect(await matches(city, '2027-06-01', '2027-06-10', 10)).toBe(true);
+    });
+
+    it('counts days across the end of February in a leap year', async () => {
+      const city = newCity();
+      const id = await venueIn(city);
+      await book(id, '2028-02-26', '2028-02-26');
+      await book(id, '2028-03-02', '2028-03-02');
+      // 27, 28, 29 February and 1 March 2028 are free.
+      expect(await matches(city, '2028-02-26', '2028-03-02', 4)).toBe(true);
+      expect(await matches(city, '2028-02-26', '2028-03-02', 5)).toBe(false);
+    });
+  });
+
+  describe('other filters', () => {
+    it('minCapacity and maxPricePerDay include their bounds', async () => {
+      const city = newCity();
+      const id = await venueIn(city, { capacity: 300, pricePerDay: '800.00' });
+      expect(await found({ city, minCapacity: '300', maxPricePerDay: '800.00' })).toEqual([id]);
+      expect(await found({ city, minCapacity: '301' })).toEqual([]);
+      expect(await found({ city, maxPricePerDay: '799.99' })).toEqual([]);
+    });
+
+    it('city and type match exactly', async () => {
+      const city = newCity();
+      const id = await venueIn(city, { type: 'conference centre' });
+      expect(await found({ city, type: 'conference centre' })).toEqual([id]);
+      expect(await found({ city, type: 'stadium' })).toEqual([]);
+      expect(await found({ city: city.toUpperCase() })).toEqual([]);
+    });
+
+    it('minRating includes its bound and leaves out Venues with no Rating (FR-14)', async () => {
+      const city = newCity();
+      const unrated = await venueIn(city, { name: 'A' });
+      const low = await venueIn(city, { name: 'B' });
+      const exact = await venueIn(city, { name: 'C' });
+      const high = await venueIn(city, { name: 'D' });
+      await rate(low, 3.9);
+      await rate(exact, 4);
+      await rate(high, 4.5);
+      expect(await found({ city, minRating: '4' })).toEqual([exact, high]);
+      expect(await found({ city, minRating: '0' })).toEqual([low, exact, high]);
+      // Without minRating, the Venue with no Rating matches.
+      expect(await found({ city })).toEqual([unrated, low, exact, high]);
+      const [first] = (await (await search({ city, minRating: '4.5' })).json()) as object[];
+      expect(first).toMatchObject({ id: high, rating: 4.5 });
+    });
+
+    it('combines every filter: a Venue failing any one of them is left out', async () => {
+      const city = newCity();
+      const base = { capacity: 300, pricePerDay: '800.00', type: 'auditorium' as const };
+      const match = await venueIn(city, base);
+      const tooSmall = await venueIn(city, { ...base, capacity: 199 });
+      const tooDear = await venueIn(city, { ...base, pricePerDay: '1000.01' });
+      const wrongType = await venueIn(city, { ...base, type: 'stadium' });
+      const lowRated = await venueIn(city, base);
+      const booked = await venueIn(city, base);
+      await venueIn(newCity(), base); // another city
+      for (const id of [match, tooSmall, tooDear, wrongType, booked]) await rate(id, 4.2);
+      await rate(lowRated, 3);
+      // Free inside 1–10 June: 1–2 and 6–7, never three days in a row.
+      await book(booked, '2027-06-03', '2027-06-05');
+      await book(booked, '2027-06-08', '2027-06-10');
+
+      const query = {
+        from: '2027-06-01',
+        to: '2027-06-10',
+        days: '3',
+        minCapacity: '200',
+        maxPricePerDay: '1000.00',
+        city,
+        minRating: '4',
+        type: 'auditorium',
+      };
+      expect(await found(query)).toEqual([match]);
+      // Dropping the date filter lets the booked Venue back in.
+      const { from: _f, to: _t, days: _d, ...withoutDates } = query;
+      expect((await found(withoutDates)).sort()).toEqual([match, booked].sort());
+    });
+  });
+
+  it.each(['client', 'promoter', 'venue-manager', 'admin'])('serves a user with the %s role', async (roles) => {
+    const city = newCity();
+    const id = await venueIn(city);
+    const res = await search({ city }, await bearer(roles, otherVenueManagerId));
+    expect(res.status).toBe(200);
+    expect(((await res.json()) as { id: string }[]).map((v) => v.id)).toEqual([id]);
+  });
+
+  it('serves X-Service-Name: events on the internal listener', async () => {
+    const city = newCity();
+    const id = await venueIn(city);
+    const res = await fetch(`${internalBase}/venues?${new URLSearchParams({ city })}`, {
+      headers: { 'x-service-name': 'events' },
+    });
+    expect(res.status).toBe(200);
+    expect(((await res.json()) as { id: string }[]).map((v) => v.id)).toEqual([id]);
+  });
+
+  it('answers 403 to X-Service-Name: tickets, which it does not admit', async () => {
+    const res = await fetch(`${internalBase}/venues`, { headers: { 'x-service-name': 'tickets' } });
+    expect(res.status).toBe(403);
+    expect(await res.json()).toMatchObject({ type: 'about:blank', title: 'Forbidden', status: 403 });
+  });
+
+  it('answers 401 without a Bearer JWT', async () => {
+    const res = await call('GET', '/venues');
+    expect(res.status).toBe(401);
+    expect(res.headers.get('content-type')).toMatch(/^application\/problem\+json/);
+    expect(await res.json()).toMatchObject({ type: 'about:blank', title: 'Unauthorized', status: 401 });
+  });
+
+  it('answers 401 to X-Service-Name: events on the public listener', async () => {
+    const res = await fetch(`${publicBase}/venues`, { headers: { 'x-service-name': 'events' } });
+    expect(res.status).toBe(401);
+    expect(await res.json()).toMatchObject({ type: 'about:blank', title: 'Unauthorized', status: 401 });
+  });
+
+  it.each([
+    ['only from', 'from=2027-06-01'],
+    ['only to', 'to=2027-06-10'],
+    ['only days', 'days=3'],
+    ['from and to without days', 'from=2027-06-01&to=2027-06-10'],
+    ['from and days without to', 'from=2027-06-01&days=3'],
+    ['to and days without from', 'to=2027-06-10&days=3'],
+    ['to before from', 'from=2027-06-10&to=2027-06-09&days=1'],
+    ['days 0', 'from=2027-06-01&to=2027-06-10&days=0'],
+    ['days negative', 'from=2027-06-01&to=2027-06-10&days=-1'],
+    ['days longer than the window', 'from=2027-06-01&to=2027-06-10&days=11'],
+    ['days longer than a one-day window', 'from=2027-06-01&to=2027-06-01&days=2'],
+    ['days longer than a window across a leap day', 'from=2028-02-27&to=2028-03-01&days=5'],
+    ['days not an integer', 'from=2027-06-01&to=2027-06-10&days=1.5'],
+    ['days not a number', 'from=2027-06-01&to=2027-06-10&days=three'],
+    ['from not a date', 'from=2027-02-30&to=2027-03-10&days=1'],
+    ['to in another format', 'from=2027-06-01&to=10-06-2027&days=1'],
+    ['from in year 0', 'from=0000-06-01&to=2027-06-10&days=1'],
+    ['a parameter given twice', 'from=2027-06-01&from=2027-06-02&to=2027-06-10&days=1'],
+    ['minCapacity 0', 'minCapacity=0'],
+    ['minCapacity not an integer', 'minCapacity=1.5'],
+    ['minCapacity past INTEGER', 'minCapacity=2147483648'],
+    ['minCapacity empty', 'minCapacity='],
+    ['maxPricePerDay without two decimals', 'maxPricePerDay=800'],
+    ['maxPricePerDay past NUMERIC(12, 2)', 'maxPricePerDay=10000000000.00'],
+    ['minRating not a number', 'minRating=good'],
+    ['minRating Infinity', 'minRating=Infinity'],
+    ['type not a VenueType', 'type=castle'],
+    ['city given twice', 'city=Porto&city=Lisboa'],
+  ])('answers 400 to %s', async (_, query) => {
+    const res = await call('GET', `/venues?${query}`, await bearer('promoter'));
+    expect(res.status).toBe(400);
+    expect(res.headers.get('content-type')).toMatch(/^application\/problem\+json/);
+    expect(await res.json()).toMatchObject({ type: 'about:blank', title: 'Bad Request', status: 400 });
+  });
+});
