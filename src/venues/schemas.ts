@@ -18,9 +18,12 @@ const Amount = z.string().refine(
 
 export const VenueType = z.enum(['open-air', 'stadium', 'pavilion', 'auditorium', 'conference centre', 'other']);
 
+/** A count stored in a PostgreSQL `INTEGER` column. */
+const Count = z.int().min(1).max(2_147_483_647);
+
 const Room = z.object({
   name: z.string(),
-  capacity: z.int().min(1),
+  capacity: Count,
   area: z.number().positive(),
   layoutImage: z.url(),
 });
@@ -29,7 +32,7 @@ const details = {
   name: z.string(),
   address: z.object({ street: z.string(), postalCode: z.string(), city: z.string() }),
   coordinates: z.object({ latitude: z.number().min(-90).max(90), longitude: z.number().min(-180).max(180) }),
-  capacity: z.int().min(1),
+  capacity: Count,
   area: z.number().positive(),
   pricePerDay: Amount,
   type: VenueType,
