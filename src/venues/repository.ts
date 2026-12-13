@@ -105,6 +105,60 @@ export async function lockVenueManagerId(db: Db, id: string): Promise<string | u
   return rows[0]?.venue_manager_id;
 }
 
+/**
+ * Whether the Venue has a Booking that has not ended on `today` (`YYYY-MM-DD`, Europe/Lisbon).
+ * A Booking has ended once its last day is past; `days` is stored as `[firstDay, lastDay + 1)`,
+ * so overlapping `[today, infinity)` is equivalent to `upper(days) > today` and uses the GiST index.
+ */
+export async function hasBookingNotEnded(db: Db, venueId: string, today: string): Promise<boolean> {
+  const { rows } = await db.query<{ not_ended: boolean }>(
+    "SELECT EXISTS (SELECT 1 FROM booking WHERE venue_id = $1 AND days && daterange($2::date, NULL, '[)')) AS not_ended",
+    [venueId, today],
+  );
+  return rows[0]!.not_ended;
+}
+
+/** Removes the Venue; `ON DELETE CASCADE` removes its Bookings with it. */
+export async function deleteVenue(db: Db, id: string): Promise<void> {
+  await db.query('DELETE FROM venue WHERE id = $1', [id]);
+}
+
+/** Lists or unlists the Venue; `false` when it already was. */
+export async function setListed(db: Db, id: string, listed: boolean): Promise<boolean> {
+  const { rowCount } = await db.query('UPDATE venue SET listed = $2 WHERE id = $1 AND listed <> $2', [id, listed]);
+  return rowCount === 1;
+}
+
+/**
+ * The days from `firstDay` to `lastDay`, both included, that a Booking of the Venue covers, ascending;
+ * or `undefined` when no Venue (Listed or Unlisted) has this id.
+ */
+export async function findTakenDays(
+  db: Db,
+  venueId: string,
+  firstDay: string,
+  lastDay: string,
+): Promise<string[] | undefined> {
+  // Single query avoids a delete-during-read race and halves DB round trips; Bookings of one Venue
+  // never overlap (ADR-0003), so no day comes twice.
+  const { rows } = await db.query<{ taken_days: string[] }>(
+    `SELECT COALESCE(
+              ARRAY(
+                SELECT to_char(day, 'YYYY-MM-DD')
+                  FROM booking,
+                       generate_series(greatest(lower(days), $2::date), least(upper(days) - 1, $3::date), interval '1 day') AS day
+                 WHERE venue_id = v.id AND days && daterange($2::date, $3::date, '[]')
+                 ORDER BY day
+              ),
+              '{}'
+            ) AS taken_days
+       FROM venue v
+      WHERE v.id = $1`,
+    [venueId, firstDay, lastDay],
+  );
+  return rows[0]?.taken_days;
+}
+
 /** Sets each given detail; lists replace the stored list whole. */
 export async function updateVenue(db: Db, id: string, changes: VenueChanges): Promise<void> {
   // Column names come from this fixed list, never from the request; every value is a parameter.
