@@ -1,6 +1,7 @@
 import express, { Router, type Express, type RequestHandler } from 'express';
 import { authenticate, requireService, UnauthorizedError } from './auth/index.js';
 import type { Config } from './config.js';
+import { docsRouter } from './docs.js';
 import { notFound, problemHandler } from './errors.js';
 import { correlationIdMiddleware, metricsHandler, requestMetrics } from './metrics.js';
 
@@ -10,7 +11,7 @@ export interface Routes {
   venues?: Router;
   /** Mounted at `/bookings` on the internal listener only, after authentication. */
   bookings?: Router;
-  /** Mounted unauthenticated at `/` on the internal listener only: `/health/*` and `/metrics`. */
+  /** Mounted unauthenticated at `/` on the internal listener only: `/health/*`, `/metrics`, and `/docs`. */
   operational?: Router;
 }
 
@@ -58,6 +59,7 @@ export function createApps({ jwt, ...routes }: { jwt: Config['jwt'] } & Routes):
   internalApp.use(correlationIdMiddleware, requestMetrics('internal'));
   internalApp.use(routes.operational ?? placeholderOperational());
   internalApp.get('/metrics', metricsHandler);
+  internalApp.use('/docs', docsRouter());
   internalApp.use('/venues', bearerOrService(venuesService), express.json(), venues);
   internalApp.use('/bookings', bearerOrService(bookingsService), express.json(), bookings);
 
