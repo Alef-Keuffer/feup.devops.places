@@ -101,11 +101,14 @@ export function requireRole(role: Role): RequestHandler {
   };
 }
 
-/** Accepts only internal callers whose `X-Service-Name` is one of `allowed`. */
+/** Accepts only internal callers whose `X-Service-Name` is one of `allowed` (`403` for Bearer users). */
 export function requireService(...allowed: ServiceName[]): RequestHandler {
   return (req, _res, next) => {
     const name = req.headers['x-service-name'];
-    if (name === undefined) throw new UnauthorizedError('Missing X-Service-Name');
+    if (name === undefined) {
+      if (req.user !== undefined) throw new ForbiddenError('Requires X-Service-Name');
+      throw new UnauthorizedError('Missing X-Service-Name');
+    }
     if (!allowed.includes(name as ServiceName)) {
       throw new ForbiddenError('X-Service-Name is not allowed on this operation');
     }

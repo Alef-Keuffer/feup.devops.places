@@ -140,7 +140,7 @@ export async function createBooking(
     }
 
     const venueResult = await client.query<VenueRow>(
-      'SELECT id, venue_manager_id, price_per_day, listed FROM venue WHERE id = $1',
+      'SELECT id, venue_manager_id, price_per_day, listed FROM venue WHERE id = $1 FOR SHARE',
       [input.venueId],
     );
     const venue = venueResult.rows[0];
@@ -152,7 +152,15 @@ export async function createBooking(
     }
 
     const days = inclusiveDayCount(input.firstDay, input.lastDay);
-    const amount = bookingAmount(days, venue.price_per_day);
+    let amount: string;
+    try {
+      amount = bookingAmount(days, venue.price_per_day);
+    } catch (error) {
+      if (error instanceof RangeError) {
+        throw blank(400, error.message);
+      }
+      throw error;
+    }
     const id = randomUUID();
 
     await client.query(

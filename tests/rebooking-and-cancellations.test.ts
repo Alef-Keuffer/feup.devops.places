@@ -556,12 +556,18 @@ describe('DELETE /bookings/{bookingId}', () => {
     expect(outbox.rows[0].n).toBe(0);
   });
 
-  it('returns 400 on invalid bookingId UUID, reason > 500 chars, or repeated reason query param', async () => {
+  it('returns 404 on malformed bookingId path param and 400 on invalid reason query param', async () => {
     const validId = randomUUID();
     const tooLongReason = 'x'.repeat(501);
 
+    const badIdRes = await fetch(`${internalBase}/bookings/not-a-uuid`, {
+      method: 'DELETE',
+      headers: { 'x-service-name': 'events' },
+    });
+    expect(badIdRes.status).toBe(404);
+    expect(badIdRes.headers.get('content-type')).toMatch(/^application\/problem\+json/);
+
     for (const path of [
-      '/bookings/not-a-uuid',
       `/bookings/${validId}?reason=${tooLongReason}`,
       `/bookings/${validId}?reason=a&reason=b`,
     ]) {
@@ -671,11 +677,11 @@ describe('GET /venues/{venueId}/bookings', () => {
     });
     expect(notFoundRes.status).toBe(404);
 
-    // 400 for invalid venueId UUID
+    // 404 for malformed venueId UUID (aligned with Track B and OpenAPI)
     const invalidRes = await fetch(`${publicBase}/venues/not-a-uuid/bookings`, {
       headers: { authorization: await bearer(managerId, 'venue-manager') },
     });
-    expect(invalidRes.status).toBe(400);
+    expect(invalidRes.status).toBe(404);
   });
 });
 
@@ -859,11 +865,20 @@ describe('DELETE /venues/{venueId}/bookings/{bookingId}', () => {
     });
     expect(eventsService.status).toBe(403);
 
-    // 400 reason > 500 chars, repeated reason, invalid UUIDs
+    // 400 for invalid reason query params; 404 for malformed path UUIDs
     const auth = await bearer(managerId, 'venue-manager');
     for (const path of [
       `/venues/${venue.id}/bookings/${booking.id}?reason=${'a'.repeat(501)}`,
       `/venues/${venue.id}/bookings/${booking.id}?reason=a&reason=b`,
+    ]) {
+      const res = await fetch(`${publicBase}${path}`, {
+        method: 'DELETE',
+        headers: { authorization: auth },
+      });
+      expect(res.status).toBe(400);
+    }
+
+    for (const path of [
       `/venues/not-a-uuid/bookings/${booking.id}`,
       `/venues/${venue.id}/bookings/not-a-uuid`,
     ]) {
@@ -871,7 +886,7 @@ describe('DELETE /venues/{venueId}/bookings/{bookingId}', () => {
         method: 'DELETE',
         headers: { authorization: auth },
       });
-      expect(res.status).toBe(400);
+      expect(res.status).toBe(404);
     }
   });
 });

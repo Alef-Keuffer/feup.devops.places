@@ -1,43 +1,25 @@
 import { z } from 'zod';
-
-/** Strict ISO 8601 calendar date (`YYYY-MM-DD`), interpreted in Europe/Lisbon. */
-export const DaySchema = z.iso.date();
+import { Day } from '../clock.js';
 
 export const BookingRequestSchema = z.object({
-  eventId: z.uuid(),
-  promoterId: z.uuid(),
-  venueId: z.uuid(),
-  firstDay: DaySchema,
-  lastDay: DaySchema,
-  replacesBookingId: z.uuid().optional(),
+  eventId: z.guid(),
+  promoterId: z.guid(),
+  venueId: z.guid(),
+  firstDay: Day,
+  lastDay: Day,
+  replacesBookingId: z.guid().optional(),
 });
 
 export type BookingRequest = z.infer<typeof BookingRequestSchema>;
 
 export const FindEventBookingQuerySchema = z.object({
-  eventId: z.uuid(),
+  eventId: z.guid(),
 });
 
 export type FindEventBookingQuery = z.infer<typeof FindEventBookingQuerySchema>;
 
-export const BookingIdParamSchema = z.object({
-  bookingId: z.uuid(),
-});
-
-export type BookingIdParam = z.infer<typeof BookingIdParamSchema>;
-
-export const VenueIdParamSchema = z.object({
-  venueId: z.uuid(),
-});
-
-export type VenueIdParam = z.infer<typeof VenueIdParamSchema>;
-
-export const VenueBookingParamsSchema = z.object({
-  venueId: z.uuid(),
-  bookingId: z.uuid(),
-});
-
-export type VenueBookingParams = z.infer<typeof VenueBookingParamsSchema>;
+/** A malformed id in a path parameter can name no Booking or Venue, so it answers `404`. */
+export const PathIdSchema = z.guid();
 
 export const CancelReasonQuerySchema = z.object({
   reason: z.string().max(500).optional(),
