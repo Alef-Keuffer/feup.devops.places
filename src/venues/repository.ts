@@ -85,3 +85,9 @@ export async function insertVenue(db: Db, id: string, venueManagerId: string, v:
   );
   return toVenue(rows[0]!);
 }
+
+/** The Venue with this id, Listed or Unlisted, or `undefined`. */
+export async function findVenue(db: Db, id: string): Promise<Venue | undefined> {
+  const { rows } = await db.query<VenueRow>(`SELECT ${COLUMNS} FROM venue WHERE id = $1`, [id]);
+  return rows[0] && toVenue(rows[0]);
+}

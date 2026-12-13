@@ -86,6 +86,53 @@ async function call(method: string, path: string, authorization?: string, body?:
   });
 }
 
+async function submitVenue(sub = venueManagerId): Promise<string> {
+  const res = await call('POST', '/venues', await bearer('venue-manager', sub), submission);
+  expect(res.status).toBe(201);
+  return ((await res.json()) as { id: string }).id;
+}
+
+describe('GET /venues/{venueId} (getVenue)', () => {
+  it('returns a Listed Venue to any authenticated user, without rating while it is NULL', async () => {
+    const id = await submitVenue();
+    const res = await call('GET', `/venues/${id}`, await bearer('client'));
+    expect(res.status).toBe(200);
+    const venue = await res.json();
+    expect(venue).toEqual({ ...submission, id, venueManagerId, listed: true, roomCount: 2 });
+    expect(venue).not.toHaveProperty('rating');
+  });
+
+  it('returns an Unlisted Venue, with its cached rating', async () => {
+    const id = await submitVenue();
+    // unlistVenue and refreshRatings land in later slices (#73, Track C), so set both here.
+    await pool.query('UPDATE venue SET listed = false, rating_average = 4.5, rating_stamped_at = now() WHERE id = $1', [id]);
+    const res = await call('GET', `/venues/${id}`, await bearer('promoter'));
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({ id, listed: false, rating: 4.5 });
+  });
+
+  it.each(['events', 'tickets'])('serves X-Service-Name: %s on the internal listener', async (service) => {
+    const id = await submitVenue();
+    const res = await fetch(`${internalBase}/venues/${id}`, { headers: { 'x-service-name': service } });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({ id, name: submission.name, address: submission.address });
+  });
+
+  it('answers 401 without a Bearer JWT', async () => {
+    const id = await submitVenue();
+    const res = await call('GET', `/venues/${id}`);
+    expect(res.status).toBe(401);
+    expect(await res.json()).toMatchObject({ type: 'about:blank', status: 401 });
+  });
+
+  it.each([randomUUID(), 'not-a-uuid'])('answers 404 when no Venue has the id %s', async (id) => {
+    const res = await call('GET', `/venues/${id}`, await bearer('client'));
+    expect(res.status).toBe(404);
+    expect(res.headers.get('content-type')).toMatch(/^application\/problem\+json/);
+    expect(await res.json()).toMatchObject({ type: 'about:blank', title: 'Not Found', status: 404 });
+  });
+});
+
 describe('POST /venues (submitVenue)', () => {
   it('creates a Listed Venue with the caller as its Venue Manager', async () => {
     const res = await call('POST', '/venues', await bearer('client,venue-manager'), submission);
