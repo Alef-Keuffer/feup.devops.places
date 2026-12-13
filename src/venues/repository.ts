@@ -129,6 +129,27 @@ export async function setListed(db: Db, id: string, listed: boolean): Promise<bo
   return rowCount === 1;
 }
 
+/** Whether a Venue, Listed or Unlisted, has this id. */
+export async function venueExists(db: Db, id: string): Promise<boolean> {
+  const { rows } = await db.query<{ exists: boolean }>('SELECT EXISTS (SELECT 1 FROM venue WHERE id = $1) AS exists', [id]);
+  return rows[0]!.exists;
+}
+
+/** The days from `firstDay` to `lastDay`, both included, that a Booking of the Venue covers, ascending. */
+export async function takenDays(db: Db, venueId: string, firstDay: string, lastDay: string): Promise<string[]> {
+  // Each overlapping Booking contributes the days it shares with the window; Bookings of one Venue
+  // never overlap (ADR-0003), so no day comes twice.
+  const { rows } = await db.query<{ day: string }>(
+    `SELECT to_char(day, 'YYYY-MM-DD') AS day
+       FROM booking,
+            generate_series(greatest(lower(days), $2::date), least(upper(days) - 1, $3::date), interval '1 day') AS day
+      WHERE venue_id = $1 AND days && daterange($2::date, $3::date, '[]')
+      ORDER BY day`,
+    [venueId, firstDay, lastDay],
+  );
+  return rows.map((r) => r.day);
+}
+
 /** Sets each given detail; lists replace the stored list whole. */
 export async function updateVenue(db: Db, id: string, changes: VenueChanges): Promise<void> {
   // Column names come from this fixed list, never from the request; every value is a parameter.

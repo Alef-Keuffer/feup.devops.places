@@ -12,9 +12,11 @@ import {
   insertVenue,
   lockVenueManagerId,
   setListed,
+  takenDays,
   updateVenue,
+  venueExists,
 } from './repository.js';
-import { VenueChanges, VenueId, VenueSubmission } from './schemas.js';
+import { AvailabilityQuery, VenueChanges, VenueId, VenueSubmission } from './schemas.js';
 
 /** The path's `venueId`, or a `404` when it can name no Venue. */
 function venueId(raw: string | string[] | undefined): string {
@@ -32,6 +34,15 @@ async function lockOwnVenue(client: pg.PoolClient, id: string, callerId: string,
   if (venueManagerId === undefined) throw blank(404);
   if (venueManagerId !== callerId) throw new ForbiddenError(`Only the Venue's Venue Manager can ${action} it`);
 }
+
+/**
+ * For operations whose `security` is `bearerAuth` alone: an Events or Tickets caller (`X-Service-Name`
+ * on the internal listener) is authenticated but not allowed, so `403` (ADR-0011).
+ */
+const requireUser: RequestHandler = (req, _res, next) => {
+  if (req.user === undefined) throw new ForbiddenError('Requires a Bearer JWT');
+  next();
+};
 
 /** `unlistVenue` and `relistVenue`: `409` with `alreadyType` when the Venue already is as asked. */
 const setListedRoute =
@@ -82,6 +93,13 @@ export function venueRoutes(pool: pg.Pool, clock: Clock = systemClock): Router {
         await deleteVenue(client, id);
       });
       res.status(204).end();
+    })
+    .get('/:venueId/availability', requireUser, async (req, res) => {
+      const id = venueId(req.params.venueId);
+      const { firstDay, lastDay } = AvailabilityQuery.parse(req.query);
+      if (!(await venueExists(pool, id))) throw blank(404);
+      const days = await takenDays(pool, id, firstDay, lastDay);
+      res.json({ available: days.length === 0, takenDays: days });
     })
     .post(
       '/:venueId/unlist',

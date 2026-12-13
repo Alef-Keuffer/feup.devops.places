@@ -470,3 +470,108 @@ describe.each([
     expect(await res.json()).toMatchObject({ type: 'about:blank', title: 'Not Found', status: 404 });
   });
 });
+
+describe('GET /venues/{venueId}/availability (checkAvailability)', () => {
+  const availability = async (id: string, query: string, authorization?: string) =>
+    call('GET', `/venues/${id}/availability?${query}`, authorization ?? (await bearer('client')));
+
+  it('answers available with no taken days when no Booking overlaps', async () => {
+    const id = await submitVenue();
+    await book(id, '2027-07-01', '2027-07-03');
+    await book(id, '2027-07-10', '2027-07-12');
+    const res = await availability(id, 'firstDay=2027-07-04&lastDay=2027-07-09');
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ available: true, takenDays: [] });
+  });
+
+  it('answers available for a Venue without Bookings, and for a single day', async () => {
+    const id = await submitVenue();
+    const res = await availability(id, 'firstDay=2027-07-04&lastDay=2027-07-04');
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ available: true, takenDays: [] });
+  });
+
+  it('lists the taken days inside the window, ascending, clipping Bookings that cross its edges', async () => {
+    const id = await submitVenue();
+    // Inserted out of order: one crossing the last day, one inside, one crossing the first day.
+    await book(id, '2027-07-09', '2027-07-15');
+    await book(id, '2027-07-05', '2027-07-05');
+    await book(id, '2027-06-28', '2027-07-02');
+    // Outside the window, and another Venue's Booking inside it.
+    await book(id, '2027-06-01', '2027-06-03');
+    await book(await submitVenue(), '2027-07-06', '2027-07-07');
+    const res = await availability(id, 'firstDay=2027-07-01&lastDay=2027-07-10');
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({
+      available: false,
+      takenDays: ['2027-07-01', '2027-07-02', '2027-07-05', '2027-07-09', '2027-07-10'],
+    });
+  });
+
+  it('counts a Booking that touches the window only on its first or last day', async () => {
+    const id = await submitVenue();
+    await book(id, '2027-06-25', '2027-07-01');
+    await book(id, '2027-07-10', '2027-07-20');
+    const res = await availability(id, 'firstDay=2027-07-01&lastDay=2027-07-10');
+    expect(await res.json()).toEqual({ available: false, takenDays: ['2027-07-01', '2027-07-10'] });
+  });
+
+  it('lists the days of adjacent Bookings across a month and leap day', async () => {
+    const id = await submitVenue();
+    await book(id, '2028-02-27', '2028-02-28');
+    await book(id, '2028-02-29', '2028-03-01');
+    const res = await availability(id, 'firstDay=2028-02-28&lastDay=2028-03-02');
+    expect(await res.json()).toEqual({ available: false, takenDays: ['2028-02-28', '2028-02-29', '2028-03-01'] });
+  });
+
+  it('answers for an Unlisted Venue too, to any authenticated role', async () => {
+    const id = await submitVenue();
+    await book(id, '2027-07-01', '2027-07-01');
+    expect((await call('POST', `/venues/${id}/unlist`, await bearer('venue-manager'))).status).toBe(204);
+    for (const roles of ['client', 'promoter', 'venue-manager', 'admin']) {
+      const res = await availability(id, 'firstDay=2027-07-01&lastDay=2027-07-02', await bearer(roles, otherVenueManagerId));
+      expect(res.status).toBe(200);
+      expect(await res.json()).toEqual({ available: false, takenDays: ['2027-07-01'] });
+    }
+  });
+
+  it.each([
+    ['lastDay before firstDay', 'firstDay=2027-07-10&lastDay=2027-07-09'],
+    ['no firstDay', 'lastDay=2027-07-09'],
+    ['no lastDay', 'firstDay=2027-07-09'],
+    ['no days', ''],
+    ['a day that is not a date', 'firstDay=2027-02-30&lastDay=2027-03-01'],
+    ['a day in another format', 'firstDay=01-07-2027&lastDay=2027-07-02'],
+    ['a date-time', 'firstDay=2027-07-01T00:00:00Z&lastDay=2027-07-02'],
+    ['year 0', 'firstDay=0000-01-01&lastDay=2027-07-02'],
+    ['a day given twice', 'firstDay=2027-07-01&firstDay=2027-07-02&lastDay=2027-07-03'],
+  ])('answers 400 to %s', async (_, query) => {
+    const id = await submitVenue();
+    const res = await availability(id, query);
+    expect(res.status).toBe(400);
+    expect(res.headers.get('content-type')).toMatch(/^application\/problem\+json/);
+    expect(await res.json()).toMatchObject({ type: 'about:blank', title: 'Bad Request', status: 400 });
+  });
+
+  it('answers 401 without a Bearer JWT', async () => {
+    const id = await submitVenue();
+    const res = await call('GET', `/venues/${id}/availability?firstDay=2027-07-01&lastDay=2027-07-02`);
+    expect(res.status).toBe(401);
+    expect(await res.json()).toMatchObject({ type: 'about:blank', title: 'Unauthorized', status: 401 });
+  });
+
+  it.each(['events', 'tickets'])('answers 403 to X-Service-Name: %s, which it does not admit', async (service) => {
+    const id = await submitVenue();
+    const res = await fetch(`${internalBase}/venues/${id}/availability?firstDay=2027-07-01&lastDay=2027-07-02`, {
+      headers: { 'x-service-name': service },
+    });
+    expect(res.status).toBe(403);
+    expect(await res.json()).toMatchObject({ type: 'about:blank', title: 'Forbidden', status: 403 });
+  });
+
+  it.each([randomUUID(), 'not-a-uuid'])('answers 404 when no Venue has the id %s', async (id) => {
+    const res = await availability(id, 'firstDay=2027-07-01&lastDay=2027-07-02');
+    expect(res.status).toBe(404);
+    expect(await res.json()).toMatchObject({ type: 'about:blank', title: 'Not Found', status: 404 });
+  });
+});
