@@ -15,6 +15,7 @@ const Env = z
     JWT_ISSUER: z.string().min(1),
     JWT_AUDIENCE: optional(z.string()).default('dcn-event-platform'),
     JWT_PUBLIC_KEY_PEM: optional(z.string()),
+    LOKI_URL: optional(z.url()),
   })
   .refine((env) => env.JWKS_URI !== undefined || env.JWT_PUBLIC_KEY_PEM !== undefined, {
     message: 'Set JWKS_URI or JWT_PUBLIC_KEY_PEM',
@@ -24,6 +25,7 @@ const Env = z
     databaseUrl: env.DATABASE_URL,
     publicPort: env.PUBLIC_PORT,
     internalPort: env.INTERNAL_PORT,
+    lokiUrl: env.LOKI_URL,
     jwt: {
       ...(env.JWKS_URI !== undefined && { jwksUri: env.JWKS_URI }),
       issuer: env.JWT_ISSUER,

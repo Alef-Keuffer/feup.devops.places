@@ -1,6 +1,7 @@
 import { STATUS_CODES } from 'node:http';
 import type { ErrorRequestHandler, RequestHandler } from 'express';
 import { z } from 'zod';
+import { requestLogger } from './logger.js';
 
 /** An RFC 9457 problem. `type` is a `/problems/...` URI from `openapi.yaml`, or `about:blank`. */
 export class Problem extends Error {
@@ -35,15 +36,15 @@ function toProblem(error: unknown): Problem {
       return blank(status, error instanceof Error ? error.message : undefined);
     }
   }
-  // shortcut: console until Pino lands in Track E, replace then.
-  console.error(error);
   return blank(500);
 }
 
-// shortcut: no `X-Correlation-Id` on problem responses yet, Track E adds it with the correlation middleware.
 /** Answers every error as `application/problem+json`, never leaking a 500's internals. */
-export const problemHandler: ErrorRequestHandler = (error, _req, res, _next) => {
+export const problemHandler: ErrorRequestHandler = (error, req, res, _next) => {
   const { status, type, title, detail } = toProblem(error);
+  if (status >= 500) {
+    requestLogger().error({ err: error, method: req.method, route: req.route?.path }, 'HTTP request failed');
+  }
   res
     .status(status)
     .type('application/problem+json')
