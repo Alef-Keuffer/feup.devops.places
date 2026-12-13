@@ -17,6 +17,7 @@ RUN npm ci --omit=dev && npm cache clean --force
 
 COPY --from=builder /app/dist ./dist
 COPY migrations ./migrations
+COPY openapi.yaml ./openapi.yaml
 
 USER node
 EXPOSE 3000 3001
