@@ -89,7 +89,7 @@ describe('public listener', () => {
     expect(await res.json()).toMatchObject({ type: 'about:blank', status: 403 });
   });
 
-  it.each(['/bookings', '/bookings/x', '/health/live', '/health/ready', '/metrics'])(
+  it.each(['/bookings', '/bookings/x', '/health/live', '/health/ready', '/metrics', '/docs'])(
     'answers 404 on %s, even to a valid caller',
     async (path) => {
       const res = await fetch(publicBase + path, { headers: { authorization: await bearer() } });
@@ -135,9 +135,29 @@ describe('internal listener', () => {
     expect(await res.json()).toEqual({ type: 'about:blank', title: 'Unauthorized', status: 401, detail: 'Missing Bearer token' });
   });
 
-  it.each(['/health/live', '/health/ready', '/metrics'])('exposes the %s placeholder unauthenticated', async (path) => {
+  it.each(['/health/live', '/health/ready', '/metrics', '/docs'])('exposes the %s placeholder unauthenticated', async (path) => {
     const res = await fetch(internalBase + path);
     expect(res.status).toBe(200);
+  });
+
+  it('serves Swagger UI and openapi.yaml at /docs only on the internal listener', async () => {
+    const publicDocs = await fetch(`${publicBase}/docs`);
+    expect(publicDocs.status).toBe(404);
+
+    const ui = await fetch(`${internalBase}/docs`);
+    expect(ui.status).toBe(200);
+    expect(ui.headers.get('content-type')).toMatch(/^text\/html/);
+    const html = await ui.text();
+    expect(html).toContain('Swagger UI');
+
+    const initJs = await fetch(`${internalBase}/docs/swagger-ui-init.js`);
+    expect(initJs.status).toBe(200);
+    expect(await initJs.text()).toContain('/docs/openapi.yaml');
+
+    const spec = await fetch(`${internalBase}/docs/openapi.yaml`);
+    expect(spec.status).toBe(200);
+    expect(spec.headers.get('content-type')).toMatch(/^application\/yaml/);
+    expect(await spec.text()).toContain('openapi: 3.1.2');
   });
 
   it('exposes all required Prometheus metrics only on the internal listener', async () => {
