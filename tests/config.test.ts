@@ -8,27 +8,32 @@ const valid = {
 };
 
 describe('loadConfig', () => {
-  it('applies defaults for ports and audience', () => {
+  it('applies defaults for ports, audience, and ratings refresh interval', () => {
     expect(loadConfig(valid)).toEqual({
       databaseUrl: valid.DATABASE_URL,
       publicPort: 3000,
       internalPort: 3001,
       jwt: { jwksUri: valid.JWKS_URI, issuer: valid.JWT_ISSUER, audience: 'dcn-event-platform' },
+      ratingsRefreshIntervalMs: 300_000,
     });
   });
 
-  it('reads ports and the optional public key from the environment', () => {
+  it('reads ports, ratings refresh settings, and the optional public key from the environment', () => {
     const config = loadConfig({
       ...valid,
       PUBLIC_PORT: '8080',
       INTERNAL_PORT: '8081',
       JWT_AUDIENCE: 'other',
       JWT_PUBLIC_KEY_PEM: '-----BEGIN PUBLIC KEY-----\nabc\n-----END PUBLIC KEY-----',
+      REVIEWS_URL: 'http://reviews.internal:8000',
+      RATINGS_REFRESH_INTERVAL_MS: '60000',
     });
     expect(config.publicPort).toBe(8080);
     expect(config.internalPort).toBe(8081);
     expect(config.jwt.audience).toBe('other');
     expect(config.jwt.publicKeyPem).toContain('BEGIN PUBLIC KEY');
+    expect(config.reviewsUrl).toBe('http://reviews.internal:8000');
+    expect(config.ratingsRefreshIntervalMs).toBe(60_000);
   });
 
   it('accepts a public key in place of a JWKS URI', () => {
@@ -39,9 +44,17 @@ describe('loadConfig', () => {
   });
 
   it('treats empty variables as unset', () => {
-    const config = loadConfig({ ...valid, PUBLIC_PORT: '', JWT_PUBLIC_KEY_PEM: '' });
+    const config = loadConfig({
+      ...valid,
+      PUBLIC_PORT: '',
+      JWT_PUBLIC_KEY_PEM: '',
+      REVIEWS_URL: '',
+      RATINGS_REFRESH_INTERVAL_MS: '',
+    });
     expect(config.publicPort).toBe(3000);
     expect(config.jwt).not.toHaveProperty('publicKeyPem');
+    expect(config).not.toHaveProperty('reviewsUrl');
+    expect(config.ratingsRefreshIntervalMs).toBe(300_000);
   });
 
   it('names every missing required variable', () => {
@@ -57,6 +70,11 @@ describe('loadConfig', () => {
     ['PUBLIC_PORT', 'abc'],
     ['INTERNAL_PORT', '70000'],
     ['JWKS_URI', 'not a url'],
+    ['REVIEWS_URL', 'not a url'],
+    ['RATINGS_REFRESH_INTERVAL_MS', '0'],
+    ['RATINGS_REFRESH_INTERVAL_MS', '-5'],
+    ['RATINGS_REFRESH_INTERVAL_MS', 'abc'],
+    ['RATINGS_REFRESH_INTERVAL_MS', '12.5'],
   ])('rejects invalid %s', (name, value) => {
     expect(() => loadConfig({ ...valid, [name]: value })).toThrow(name);
   });
