@@ -155,7 +155,7 @@ export async function searchVenues(db: Db, q: SearchQuery): Promise<Venue[]> {
                WHERE upper(free) - lower(free) >= $3::integer))
         AND ($4::integer IS NULL OR capacity >= $4::integer)
         AND ($5::numeric IS NULL OR price_per_day <= $5::numeric)
-        AND ($6::text IS NULL OR city = $6::text)
+        AND ($6::text IS NULL OR LOWER(city) = LOWER($6::text))
         -- A NULL rating_average fails the comparison, so a Venue with no Rating never matches (FR-14).
         AND ($7::double precision IS NULL OR rating_average >= $7::double precision)
         AND ($8::text IS NULL OR type = $8::text)

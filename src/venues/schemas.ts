@@ -63,7 +63,7 @@ const Day = z.iso.date().refine((day) => !day.startsWith('0000'), { message: 'Ex
 
 /** `checkAvailability`'s query: both days required, `lastDay` not before `firstDay`. */
 export const AvailabilityQuery = z
-  .object({ firstDay: Day, lastDay: Day })
+  .strictObject({ firstDay: Day, lastDay: Day })
   // `YYYY-MM-DD` strings sort as their dates do.
   .refine(({ firstDay, lastDay }) => lastDay >= firstDay, { message: 'lastDay is before firstDay', path: ['lastDay'] });
 
@@ -77,7 +77,8 @@ const IntegerParam = z
 const NumberParam = z
   .string()
   .regex(/^-?[0-9]+(\.[0-9]+)?$/, { message: 'Expected a number' })
-  .transform(Number);
+  .transform(Number)
+  .refine(Number.isFinite, { message: 'Expected a finite number' });
 
 const DAY_MS = 86_400_000;
 
@@ -86,14 +87,14 @@ const DAY_MS = 86_400_000;
  * `from`, and `days` from 1 to the window's length (FR-13). A parameter given twice is a `400`.
  */
 export const SearchQuery = z
-  .object({
+  .strictObject({
     from: Day.optional(),
     to: Day.optional(),
     days: IntegerParam.pipe(z.number().min(1)).optional(),
     // A capacity past `INTEGER` would make PostgreSQL fail the comparison, and no Venue can reach it.
     minCapacity: IntegerParam.pipe(z.number().min(1).max(MAX_INTEGER)).optional(),
     maxPricePerDay: Amount.optional(),
-    city: z.string().optional(),
+    city: z.string().trim().min(1).optional(),
     minRating: NumberParam.optional(),
     type: VenueType.optional(),
   })
