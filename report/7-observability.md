@@ -1,0 +1,45 @@
+# Observability patterns
+
+An operator of Places asks two questions: is it healthy now (how many requests, how many fail, how slow), and why did one request or message go wrong. Metrics answer the first (O1) and log aggregation with a correlation id answers the second (O2). Prometheus, Loki, Tempo and Grafana are services of `docker-compose.yml`, and Grafana loads its data sources and dashboard from `observability/grafana/`, so nothing is set up by hand.
+
+## O1: application metrics and dashboard
+
+Each replica serves `GET /metrics` on its internal listener (`:3001`), so the Gateway cannot reach it. The metrics are defined in `src/metrics.ts` with `prom-client`.
+
+| Metric | Type | Labels | Answers |
+|----------------------------------|-----------|-------------------------------------------|------------------------------------|
+| `http_requests_total` | counter | `method`, `route`, `status_code`, `listener` | Request rate. |
+| `http_request_errors_total` | counter | `method`, `route`, `status_class`, `listener` | Error rate; `status_class` separates `4xx` from `5xx`. |
+| `http_request_duration_seconds` | histogram | `method`, `route`, `status_code` | p95 latency; buckets from 5 ms to 5 s. |
+| `places_outbox_pending` | gauge | none | Messages saved and not yet published (R1). |
+| `places_rabbitmq_connected` | gauge | none | `1` if the replica has a broker connection (R1). |
+
+: The metrics of Places. \label{tab:metrics}
+
+The `requestMetrics` middleware records the three HTTP metrics when a response finishes. It runs before authentication, so a request rejected with `401` is counted too.
+
+Prometheus scrapes `places-1:3001` and `places-2:3001` every 5 s (`observability/prometheus/prometheus.yml`). The dashboard `observability/grafana/dashboards/places-overview.json` is committed and provisioned, with panels for request rate, error rate by `status_class`, p95 latency, outbox depth, broker connection and logs. Places is one service, so "per service" means per replica: the three rubric panels split by `replica`.
+
+We use Prometheus and Grafana, the class defaults: they run locally from one Compose file, and Prometheus' pull model shows a stopped replica as a line that ends, with no change to Places. We found no property of Places that favours an alternative.
+
+Limits. The `route` label differs between success and failure: a successful `POST /venues` is counted as `/venues/`, the same call rejected with `403` as `/`, and a request rejected with `401` as `unmatched`. The cause is `routeLabel` in `src/metrics.ts`, which reads `req.baseUrl` after Express has left the router on an error. The panels aggregate by `replica` and `status_class`, so they are not affected, but a per-route panel would be wrong until this is fixed. There are no alert rules.
+
+**Demo.** Open the dashboard *Places — HA & Observability Overview* in Grafana. Send successful requests (`curl -H "Authorization: Bearer $TOKEN" localhost:8080/venues`) and watch *Request Rate* rise. Then send failing ones: no header (`401`), `POST /venues` with a token without `venue-manager` (`403`), and an unknown path (`404`). *Error Rate* rises by `4xx`. *p95 Latency* moves with the load.
+
+## O2: log aggregation with a correlation id
+
+The question: "Request `X` failed or was slow: which replica handled it, and did its message reach the broker?" A Booking is written by one replica and its message may be published by the other (R2), a second later and outside any request, so an operator reading one log after another would have to match them by time. The pattern is Log aggregation [@richardson2019, ch. 11], in three parts:
+
+- **A correlation id on every request.** `correlationIdMiddleware` (`src/metrics.ts`) takes `X-Correlation-Id` from the request or generates a UUID, returns it in the response, and stores it in an `AsyncLocalStorage` (`src/logger.ts`), so every log line of the request carries `correlationId`.
+- **The id travels with the data.** A Booking command writes it to the `outbox` row (`correlation_id`, `src/bookings/outbox.ts`), the relay copies it to the AMQP header `x-correlation-id` and to its own log lines, and the `EventCancelled` consumer logs the header of G2's messages. One id therefore links the request, the outbox row and the published message.
+- **One place to search.** Places writes structured JSON with Pino, with the replica name in each line, to standard output and, when `LOKI_URL` is set, straight to Loki with `pino-loki` (`src/logger.ts`). Grafana searches both replicas at once. `replica` is a Loki label and the correlation id is not, since one value per request would make the index grow with the traffic. The search is a text filter: `{application="places"} |= "<id>"`.
+
+Alternatives. The health endpoints say whether a replica is up, not why a request failed. Distributed tracing answers a similar question and Places ships it too (`src/tracing.ts`, exporting to Tempo, with `trace_id` in each log line linking Loki to Tempo). We demonstrate the correlation id because it also follows a Booking through the outbox to the broker. A log shipper such as Promtail or Alloy was rejected in ADR-0012: it needs the host's Docker socket mounted in a container, and pushing from the process needs no privileged mount, at the price of a dependency in the application. If Loki is unreachable, Places still logs to standard output.
+
+Limits. Places accepts any `X-Correlation-Id` without a length or character check and stores it in the outbox and the logs; the JSON encoding of the logs stops it forging a log line. If the Gateway does not forward the header, the id starts inside Places. Loki keeps logs until its volume is removed.
+
+**Demo.**
+
+1. Send a Booking with a chosen id: `curl -H 'X-Service-Name: events' -H 'Content-Type: application/json' -H 'X-Correlation-Id: demo-1' -d '{"eventId":"...","promoterId":"...","venueId":"...","firstDay":"2027-03-01","lastDay":"2027-03-02"}' localhost:8081/bookings`.
+2. In Grafana, type `demo-1` in the *Correlation ID* box of the logs panel. Three lines appear: the request finishing and `Wrote outbox message` on one replica, and `Published outbox message` on the replica that holds the relay's lock. Two processes, one id.
+3. During the R1 demo, repeat with the id `demo-outage`: the search finds the request and `Wrote outbox message` but no `Published outbox message` until RabbitMQ is back. This answers "did its message reach the broker?".
