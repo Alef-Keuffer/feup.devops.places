@@ -64,8 +64,8 @@ paths:
       operationId: searchVenues
       summary: Search the Listed Venues
       description: |
-        Returns the Listed Venues that match every filter given. Unlisted
-        Venues are never returned.
+        Returns the Listed Venues that match every filter given, ordered by
+        name and then id. Unlisted Venues are never returned.
 
         **Access:** any authenticated user, or Events.
       security:
@@ -106,9 +106,10 @@ paths:
             $ref: '#/components/schemas/Amount'
         - name: city
           in: query
-          description: Matches a Venue in this city.
+          description: Matches a Venue in this city (case-insensitive).
           schema:
             type: string
+            minLength: 1
         - name: minRating
           in: query
           description: >-
