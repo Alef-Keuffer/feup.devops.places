@@ -1,8 +1,9 @@
-import { Router, type Request, type RequestHandler } from 'express';
+import { Router, type RequestHandler } from 'express';
 import type pg from 'pg';
 import { ForbiddenError, requireRole } from '../auth/index.js';
 import { systemClock, type Clock } from '../clock.js';
 import { cancelVenueBooking, listVenueBookings } from './repository.js';
+import { readCorrelationId } from './routes.js';
 import { CancelReasonQuerySchema, VenueBookingParamsSchema, VenueIdParamSchema } from './schema.js';
 
 /**
@@ -15,11 +16,6 @@ const rejectServiceCaller: RequestHandler = (req, _res, next) => {
   }
   next();
 };
-
-function readCorrelationId(req: Request): string | null {
-  const header = req.header('x-correlation-id');
-  return header !== undefined && header !== '' ? header : null;
-}
 
 /**
  * Venue-scoped Booking routes mounted under `/venues` on both public and internal listeners:

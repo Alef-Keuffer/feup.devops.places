@@ -10,7 +10,7 @@ import {
   refreshRatingsOnce,
   startRatingsRefreshWorker,
   type RatingsLogger,
-} from '../src/ratings/refresh.js';
+} from '../src/workers/refresh-ratings.js';
 
 let container: StartedPostgreSqlContainer;
 let pool: pg.Pool;
