@@ -17,6 +17,7 @@ beforeAll(async () => {
     publicPort: 0,
     internalPort: 0,
     jwt: { issuer: 'https://auth.example.test', audience: 'dcn-event-platform', publicKeyPem: await exportSPKI(publicKey) },
+    ratingsRefreshIntervalMs: 300_000,
   }, (pool) => ({
     venues: Router().get('/ping', async (_req, res) => {
       res.json((await pool.query('SELECT 1 AS one')).rows[0]);
@@ -47,5 +48,32 @@ describe('start', () => {
     const res = await fetch(`${base(running.internal)}/venues/ping`, { headers: { 'x-service-name': 'events' } });
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({ one: 1 });
+  });
+
+  it('mounts Tracks B and C default routers when no custom routes factory is passed', async () => {
+    const { publicKey } = await generateKeyPair('RS256');
+    const defaultRunning = await start({
+      databaseUrl: container.getConnectionUri(),
+      publicPort: 0,
+      internalPort: 0,
+      jwt: { issuer: 'https://auth.example.test', audience: 'dcn-event-platform', publicKeyPem: await exportSPKI(publicKey) },
+      ratingsRefreshIntervalMs: 300_000,
+    });
+    try {
+      const venuesRes = await fetch(`${base(defaultRunning.internal)}/venues`, {
+        headers: { 'x-service-name': 'events' },
+      });
+      expect(venuesRes.status).toBe(200);
+      expect(await venuesRes.json()).toEqual([]);
+
+      const bookingsRes = await fetch(
+        `${base(defaultRunning.internal)}/bookings?eventId=00000000-0000-4000-8000-000000000001`,
+        { headers: { 'x-service-name': 'events' } },
+      );
+      expect(bookingsRes.status).toBe(200);
+      expect(await bookingsRes.json()).toEqual([]);
+    } finally {
+      await defaultRunning.stop();
+    }
   });
 });
