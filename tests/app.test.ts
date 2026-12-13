@@ -10,6 +10,10 @@ const issuer = 'https://auth.example.test';
 const audience = 'dcn-event-platform';
 const userId = '6f1c2b8e-3d4a-4f5b-9c6d-7e8f9a0b1c2d';
 
+function metricLabels(sample: string): Record<string, string> {
+  return Object.fromEntries([...sample.matchAll(/([A-Za-z_]+)="([^"]*)"/g)].map(([, name, value]) => [name!, value!]));
+}
+
 let privateKey: Awaited<ReturnType<typeof generateKeyPair>>['privateKey'];
 const servers: Server[] = [];
 let publicBase: string;
@@ -134,5 +138,57 @@ describe('internal listener', () => {
   it.each(['/health/live', '/health/ready', '/metrics'])('exposes the %s placeholder unauthenticated', async (path) => {
     const res = await fetch(internalBase + path);
     expect(res.status).toBe(200);
+  });
+
+  it('exposes all required Prometheus metrics only on the internal listener', async () => {
+    const publicMetrics = await fetch(`${publicBase}/metrics`);
+    expect(publicMetrics.status).toBe(404);
+
+    const health = await fetch(`${internalBase}/health/live`);
+    expect(health.status).toBe(200);
+    const scrape = await fetch(`${internalBase}/metrics`);
+    expect(scrape.status).toBe(200);
+    expect(scrape.headers.get('content-type')).toMatch(/^text\/plain; version=0\.0\.4/);
+    const exposition = await scrape.text();
+
+    const families = [...exposition.matchAll(/^# TYPE (\S+) \S+$/gm)].map((match) => match[1]);
+    expect(families).toEqual([
+      'http_requests_total',
+      'http_request_errors_total',
+      'http_request_duration_seconds',
+      'places_outbox_pending',
+      'places_rabbitmq_connected',
+    ]);
+    expect(exposition).toMatch(/http_requests_total\{method="GET",route="\/health\/live",status_code="200",listener="internal"\} [1-9]\d*/);
+    expect(exposition).toMatch(/http_request_errors_total\{method="GET",route="unmatched",status_class="4xx",listener="public"\} [1-9]\d*/);
+    expect(exposition).toContain('places_outbox_pending 0');
+    expect(exposition).toContain('places_rabbitmq_connected 0');
+
+    const bucketSamples = exposition
+      .split('\n')
+      .filter((line) => line.startsWith('http_request_duration_seconds_bucket{') && line.includes('route="/health/live"'));
+    expect(metricLabels(bucketSamples[0]!)).toEqual({
+      le: '0.005',
+      method: 'GET',
+      route: '/health/live',
+      status_code: '200',
+    });
+    const buckets = bucketSamples.map((line) => metricLabels(line).le);
+    expect(buckets).toEqual(['0.005', '0.01', '0.025', '0.05', '0.1', '0.25', '0.5', '1', '2', '5', '+Inf']);
+  });
+
+  it('echoes a supplied correlation ID and generates a UUID when it is absent', async () => {
+    const suppliedId = 'client-trace/8472';
+    const supplied = await fetch(`${internalBase}/health/live`, { headers: { 'X-Correlation-Id': suppliedId } });
+    expect(supplied.headers.get('x-correlation-id')).toBe(suppliedId);
+
+    const errorResponse = await fetch(`${publicBase}/venues`, {
+      headers: { authorization: 'Bearer invalid', 'X-Correlation-Id': suppliedId },
+    });
+    expect(errorResponse.status).toBe(401);
+    expect(errorResponse.headers.get('x-correlation-id')).toBe(suppliedId);
+
+    const generated = await fetch(`${internalBase}/health/live`);
+    expect(generated.headers.get('x-correlation-id')).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i);
   });
 });

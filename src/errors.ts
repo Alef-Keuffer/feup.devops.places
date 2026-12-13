@@ -43,7 +43,16 @@ function toProblem(error: unknown): Problem {
 export const problemHandler: ErrorRequestHandler = (error, req, res, _next) => {
   const { status, type, title, detail } = toProblem(error);
   if (status >= 500) {
-    requestLogger().error({ err: error, method: req.method, route: req.route?.path }, 'HTTP request failed');
+    const errorCode = typeof error === 'object' && error !== null ? (error as { code?: unknown }).code : undefined;
+    requestLogger().error(
+      {
+        errorName: error instanceof Error ? error.name : 'UnknownError',
+        ...(typeof errorCode === 'string' && { errorCode }),
+        method: req.method,
+        route: req.route?.path,
+      },
+      'HTTP request failed',
+    );
   }
   res
     .status(status)

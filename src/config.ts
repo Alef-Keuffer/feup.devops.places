@@ -25,7 +25,7 @@ const Env = z
     databaseUrl: env.DATABASE_URL,
     publicPort: env.PUBLIC_PORT,
     internalPort: env.INTERNAL_PORT,
-    lokiUrl: env.LOKI_URL,
+    ...(env.LOKI_URL !== undefined && { lokiUrl: env.LOKI_URL }),
     jwt: {
       ...(env.JWKS_URI !== undefined && { jwksUri: env.JWKS_URI }),
       issuer: env.JWT_ISSUER,

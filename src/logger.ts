@@ -6,12 +6,16 @@ interface RequestLogContext {
   logger: Logger;
 }
 
+export interface ServiceLogger extends Logger {
+  close(): void;
+}
+
 const replica = process.env.HOSTNAME ?? 'unknown';
 const requestLogs = new AsyncLocalStorage<RequestLogContext>();
 
 /** Create the service logger, writing JSON to stdout and optionally to Loki. */
-export function createLogger(lokiUrl = process.env.LOKI_URL): Logger {
-  if (!lokiUrl) return pino({ base: { replica } });
+export function createLogger(lokiUrl = process.env.LOKI_URL): ServiceLogger {
+  if (!lokiUrl) return Object.assign(pino({ base: { replica } }), { close() {} });
 
   const transport = pino.transport({
     targets: [
@@ -22,7 +26,7 @@ export function createLogger(lokiUrl = process.env.LOKI_URL): Logger {
       },
     ],
   });
-  return pino({ base: { replica } }, transport);
+  return Object.assign(pino({ base: { replica } }, transport), { close: () => transport.end() });
 }
 
 export const logger = createLogger();
