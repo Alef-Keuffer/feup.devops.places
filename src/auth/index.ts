@@ -27,6 +27,7 @@ declare global {
   namespace Express {
     interface Request {
       user?: User;
+      service?: ServiceName;
     }
   }
 }
@@ -78,10 +79,23 @@ export function authenticate(jwt: Config['jwt']): RequestHandler {
   };
 }
 
-/** Requires `authenticate` first; `403` unless the user has `role` (`admin` grants nothing). */
+/**
+ * For operations whose `security` is `bearerAuth` alone: an authenticated internal service
+ * (`X-Service-Name`) is not allowed (`403`), and an unauthenticated caller gets `401` (ADR-0011).
+ */
+export const requireUser: RequestHandler = (req, _res, next) => {
+  if (req.user !== undefined) return next();
+  if (req.service !== undefined) throw new ForbiddenError('Requires a Bearer JWT');
+  throw new UnauthorizedError('Missing Bearer token');
+};
+
+/** Requires `authenticate` first; `403` for internal services or users without `role` (`admin` grants nothing). */
 export function requireRole(role: Role): RequestHandler {
   return (req, _res, next) => {
-    if (req.user === undefined) throw new UnauthorizedError('Missing Bearer token');
+    if (req.user === undefined) {
+      if (req.service !== undefined) throw new ForbiddenError('Requires a Bearer JWT');
+      throw new UnauthorizedError('Missing Bearer token');
+    }
     if (!req.user.roles.includes(role)) throw new ForbiddenError(`Requires the ${role} role`);
     next();
   };
@@ -95,6 +109,7 @@ export function requireService(...allowed: ServiceName[]): RequestHandler {
     if (!allowed.includes(name as ServiceName)) {
       throw new ForbiddenError('X-Service-Name is not allowed on this operation');
     }
+    req.service = name as ServiceName;
     next();
   };
 }
