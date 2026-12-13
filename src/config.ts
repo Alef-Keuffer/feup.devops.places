@@ -17,6 +17,7 @@ const Env = z
     JWT_PUBLIC_KEY_PEM: optional(z.string()),
     REVIEWS_URL: optional(z.url()),
     RATINGS_REFRESH_INTERVAL_MS: optional(z.coerce.number().int().min(1)).default(300_000),
+    RABBITMQ_URL: optional(z.url()),
   })
   .refine((env) => env.JWKS_URI !== undefined || env.JWT_PUBLIC_KEY_PEM !== undefined, {
     message: 'Set JWKS_URI or JWT_PUBLIC_KEY_PEM',
@@ -34,6 +35,7 @@ const Env = z
     },
     ...(env.REVIEWS_URL !== undefined && { reviewsUrl: env.REVIEWS_URL }),
     ratingsRefreshIntervalMs: env.RATINGS_REFRESH_INTERVAL_MS,
+    ...(env.RABBITMQ_URL !== undefined && { rabbitmqUrl: env.RABBITMQ_URL }),
   }));
 
 export type Config = z.output<typeof Env>;
