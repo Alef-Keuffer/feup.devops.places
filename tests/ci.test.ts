@@ -34,8 +34,4 @@ describe('E.4 CI workflow and coverage configuration', () => {
       statements: 50,
     });
   });
-
-  it('deliberately fails the CI test gate before the fix commit (I7 demo)', () => {
-    expect('ci-gate-before-fix').toBe('ci-gate-green');
-  });
 });
