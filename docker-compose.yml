@@ -15,12 +15,16 @@ x-places-common: &places-common
     REVIEWS_URL: ${REVIEWS_URL}
     RATINGS_REFRESH_INTERVAL_MS: ${RATINGS_REFRESH_INTERVAL_MS:-300000}
     LOKI_URL: http://loki:3100
+    OTEL_EXPORTER_OTLP_ENDPOINT: http://tempo:4318
+    OTEL_SERVICE_NAME: places
   depends_on:
     postgres:
       condition: service_healthy
     rabbitmq:
       condition: service_healthy
     loki:
+      condition: service_started
+    tempo:
       condition: service_started
   healthcheck:
     test:
@@ -115,6 +119,18 @@ services:
       - ./observability/loki/loki-config.yml:/etc/loki/loki-config.yml:ro
       - loki_data:/loki
 
+  tempo:
+    image: grafana/tempo:2.7.2
+    restart: unless-stopped
+    command: ["-config.file=/etc/tempo/tempo-config.yml"]
+    ports:
+      - "3200:3200"
+      - "4317:4317"
+      - "4318:4318"
+    volumes:
+      - ./observability/tempo/tempo-config.yml:/etc/tempo/tempo-config.yml:ro
+      - tempo_data:/var/tempo
+
   grafana:
     image: grafana/grafana:11.5.2
     restart: unless-stopped
@@ -133,9 +149,11 @@ services:
     depends_on:
       - prometheus
       - loki
+      - tempo
 
 volumes:
   postgres_data:
   rabbitmq_data:
   loki_data:
+  tempo_data:
   grafana_data:
