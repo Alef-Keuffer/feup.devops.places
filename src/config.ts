@@ -15,6 +15,8 @@ const Env = z
     JWT_ISSUER: z.string().min(1),
     JWT_AUDIENCE: optional(z.string()).default('dcn-event-platform'),
     JWT_PUBLIC_KEY_PEM: optional(z.string()),
+    REVIEWS_URL: optional(z.url()),
+    RATINGS_REFRESH_INTERVAL_MS: optional(z.coerce.number().int().min(1)).default(300_000),
     LOKI_URL: optional(z.url()),
   })
   .refine((env) => env.JWKS_URI !== undefined || env.JWT_PUBLIC_KEY_PEM !== undefined, {
@@ -32,6 +34,8 @@ const Env = z
       audience: env.JWT_AUDIENCE,
       ...(env.JWT_PUBLIC_KEY_PEM !== undefined && { publicKeyPem: env.JWT_PUBLIC_KEY_PEM }),
     },
+    ...(env.REVIEWS_URL !== undefined && { reviewsUrl: env.REVIEWS_URL }),
+    ratingsRefreshIntervalMs: env.RATINGS_REFRESH_INTERVAL_MS,
   }));
 
 export type Config = z.output<typeof Env>;
