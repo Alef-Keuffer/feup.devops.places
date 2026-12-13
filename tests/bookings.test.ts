@@ -163,11 +163,54 @@ describe('POST /bookings', () => {
     });
 
     expect(res.status).toBe(201);
+    const generatedCorrelationId = res.headers.get('x-correlation-id');
+    expect(generatedCorrelationId).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i);
     const body = (await res.json()) as Booking;
     expect(body.amount).toBe('100.00');
 
     const outbox = await pool.query('SELECT correlation_id FROM outbox');
-    expect(outbox.rows).toEqual([{ correlation_id: null }]);
+    expect(outbox.rows).toEqual([{ correlation_id: generatedCorrelationId }]);
+  });
+
+  it('persists a generated UUID in outbox.correlation_id when X-Correlation-Id is blank and on DELETE /bookings/:bookingId', async () => {
+    const venue = await insertVenue({ pricePerDay: '150.00' });
+
+    const createRes = await fetch(`${internalBase}/bookings`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'x-service-name': 'events',
+        'x-correlation-id': '   ',
+      },
+      body: JSON.stringify({
+        eventId: randomUUID(),
+        promoterId: randomUUID(),
+        venueId: venue.id,
+        firstDay: '2027-06-10',
+        lastDay: '2027-06-10',
+      }),
+    });
+
+    expect(createRes.status).toBe(201);
+    const createCorrelationId = createRes.headers.get('x-correlation-id');
+    expect(createCorrelationId).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i);
+    const created = (await createRes.json()) as Booking;
+
+    const cancelRes = await fetch(`${internalBase}/bookings/${created.id}`, {
+      method: 'DELETE',
+      headers: { 'x-service-name': 'events' },
+    });
+
+    expect(cancelRes.status).toBe(204);
+    const cancelCorrelationId = cancelRes.headers.get('x-correlation-id');
+    expect(cancelCorrelationId).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i);
+    expect(cancelCorrelationId).not.toBe(createCorrelationId);
+
+    const outbox = await pool.query('SELECT type, correlation_id FROM outbox ORDER BY seq ASC');
+    expect(outbox.rows).toEqual([
+      { type: 'BookingConfirmed', correlation_id: createCorrelationId },
+      { type: 'BookingCancelled', correlation_id: cancelCorrelationId },
+    ]);
   });
 
   it('resolves simultaneous overlapping Bookings with one 201 and one 409 /problems/days-taken', async () => {
