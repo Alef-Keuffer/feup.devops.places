@@ -100,4 +100,46 @@ describe('POST /venues (submitVenue)', () => {
     });
     expect(venue).not.toHaveProperty('rating');
   });
+
+  it('accepts empty lists', async () => {
+    const res = await call('POST', '/venues', await bearer('venue-manager'), {
+      ...submission,
+      images: [],
+      equipment: [],
+      rooms: [],
+    });
+    expect(res.status).toBe(201);
+    expect(await res.json()).toMatchObject({ images: [], equipment: [], rooms: [], roomCount: 0 });
+  });
+
+  it('answers 401 without a Bearer JWT', async () => {
+    const res = await call('POST', '/venues', undefined, submission);
+    expect(res.status).toBe(401);
+    expect(res.headers.get('content-type')).toMatch(/^application\/problem\+json/);
+    expect(await res.json()).toMatchObject({ type: 'about:blank', title: 'Unauthorized', status: 401 });
+  });
+
+  it.each(['client', 'promoter', 'admin', 'client,promoter,admin'])('answers 403 to a caller with roles %s', async (roles) => {
+    const res = await call('POST', '/venues', await bearer(roles), submission);
+    expect(res.status).toBe(403);
+    expect(res.headers.get('content-type')).toMatch(/^application\/problem\+json/);
+    expect(await res.json()).toMatchObject({ type: 'about:blank', title: 'Forbidden', status: 403 });
+  });
+
+  it.each<[string, unknown]>([
+    ['an unknown property', { ...submission, rating: 5 }],
+    ['a missing detail', { ...submission, coordinates: undefined }],
+    ['an Amount without two decimals', { ...submission, pricePerDay: '800' }],
+    ['an Amount past NUMERIC(12, 2)', { ...submission, pricePerDay: '10000000000.00' }],
+    ['an unknown VenueType', { ...submission, type: 'hall' }],
+    ['a Room without a layoutImage', { ...submission, rooms: [{ name: 'A', capacity: 1, area: 1 }] }],
+    ['a capacity below 1', { ...submission, capacity: 0 }],
+    ['a latitude out of range', { ...submission, coordinates: { latitude: 91, longitude: 0 } }],
+    ['no body', undefined],
+  ])('answers 400 to %s', async (_, body) => {
+    const res = await call('POST', '/venues', await bearer('venue-manager'), body);
+    expect(res.status).toBe(400);
+    expect(res.headers.get('content-type')).toMatch(/^application\/problem\+json/);
+    expect(await res.json()).toMatchObject({ type: 'about:blank', title: 'Bad Request', status: 400 });
+  });
 });
