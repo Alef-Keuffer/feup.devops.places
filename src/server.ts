@@ -8,6 +8,7 @@ import { loadConfig, type Config } from './config.js';
 import { migrate } from './db/migrate.js';
 import { createPool } from './db/pool.js';
 import { venueRoutes } from './venues/routes.js';
+import { logger } from './logger.js';
 
 async function listen(app: Express, port: number): Promise<Server> {
   const server = app.listen(port);
@@ -32,7 +33,7 @@ export async function start(config: Config, routes: (pool: pg.Pool) => Routes = 
       pool,
       public: publicServer,
       internal: internalServer,
-      // shortcut: closes without draining; Track D adds the SIGTERM drain (ADR-0012).
+      // Track D adds the SIGTERM drain (ADR-0012).
       async stop() {
         await Promise.all([close(publicServer), close(internalServer)]);
         await pool.end();
@@ -45,12 +46,11 @@ export async function start(config: Config, routes: (pool: pg.Pool) => Routes = 
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
-  // shortcut: console until Pino lands in Track E, replace then.
   try {
     const { public: pub, internal } = await start(loadConfig(), (pool) => ({ venues: venueRoutes(pool) }));
-    console.log(`Places listening: public ${JSON.stringify(pub.address())}, internal ${JSON.stringify(internal.address())}`);
+    logger.info({ publicAddress: pub.address(), internalAddress: internal.address() }, 'Places listeners started');
   } catch (error) {
-    console.error(error);
+    logger.fatal({ err: error }, 'Places failed to start');
     process.exit(1);
   }
 }
