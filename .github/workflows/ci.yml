@@ -1,0 +1,72 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    name: Typecheck & OpenAPI Lint
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci
+      - run: npx tsc --noEmit
+      - run: npx --yes @redocly/cli lint openapi.yaml
+
+  test:
+    name: Tests & Coverage (Postgres 17)
+    runs-on: ubuntu-24.04
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: places
+          POSTGRES_PASSWORD: places
+          POSTGRES_DB: places
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U places -d places"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci
+      - name: Run unit and integration tests with >= 50% coverage gate
+        env:
+          DATABASE_URL: postgres://places:places@localhost:5432/places
+        run: npx vitest run --coverage
+
+  docker:
+    name: Docker Build
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - run: docker build .
+
+  gitleaks:
+    name: Secret Scan (gitleaks)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Install gitleaks
+        run: gh release download v8.30.1 --repo gitleaks/gitleaks --pattern 'gitleaks_*_linux_x64.tar.gz' --output - | sudo tar -xz -C /usr/local/bin gitleaks
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - name: Scan full git history for secrets
+        run: gitleaks git --no-banner --redact --verbose
