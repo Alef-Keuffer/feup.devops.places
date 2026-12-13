@@ -3,6 +3,7 @@ import type pg from 'pg';
 import { requireService } from '../auth/index.js';
 import { systemClock, type Clock } from '../clock.js';
 import { blank } from '../errors.js';
+import { currentCorrelationId } from '../logger.js';
 import { cancelBooking, createBooking, findEventBooking } from './repository.js';
 import {
   BookingRequestSchema,
@@ -20,7 +21,8 @@ export function parsePathId(raw: string | string[] | undefined): string {
 
 export function readCorrelationId(req: Request): string | null {
   const header = req.header('x-correlation-id');
-  return header !== undefined && header !== '' ? header : null;
+  if (header !== undefined && header.trim() !== '') return header;
+  return currentCorrelationId() ?? null;
 }
 
 export function createBookingsRouter(pool: pg.Pool, clock: Clock = systemClock): Router {

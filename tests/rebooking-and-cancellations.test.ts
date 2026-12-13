@@ -501,11 +501,13 @@ describe('DELETE /bookings/{bookingId}', () => {
     });
 
     expect(res.status).toBe(204);
+    const generatedCorrelationId = res.headers.get('x-correlation-id');
+    expect(generatedCorrelationId).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i);
     const outbox = await pool.query('SELECT type, payload, correlation_id FROM outbox');
     expect(outbox.rows).toEqual([
       {
         type: 'BookingCancelled',
-        correlation_id: null,
+        correlation_id: generatedCorrelationId,
         payload: {
           bookingId: booking.id,
           eventId: booking.eventId,
@@ -745,11 +747,13 @@ describe('DELETE /venues/{venueId}/bookings/{bookingId}', () => {
     });
 
     expect(res.status).toBe(204);
+    const generatedCorrelationId = res.headers.get('x-correlation-id');
+    expect(generatedCorrelationId).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i);
     const outbox = await pool.query('SELECT type, payload, correlation_id FROM outbox');
     expect(outbox.rows).toEqual([
       {
         type: 'BookingCancelled',
-        correlation_id: null,
+        correlation_id: generatedCorrelationId,
         payload: {
           bookingId: booking.id,
           eventId: booking.eventId,
