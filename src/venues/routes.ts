@@ -2,9 +2,17 @@ import { randomUUID } from 'node:crypto';
 import { Router } from 'express';
 import type pg from 'pg';
 import { ForbiddenError, requireRole } from '../auth/index.js';
+import { systemClock, type Clock } from '../clock.js';
 import { withTransaction } from '../db/pool.js';
-import { blank } from '../errors.js';
-import { findVenue, insertVenue, lockVenueManagerId, updateVenue } from './repository.js';
+import { blank, Problem } from '../errors.js';
+import {
+  deleteVenue,
+  findVenue,
+  hasBookingNotEnded,
+  insertVenue,
+  lockVenueManagerId,
+  updateVenue,
+} from './repository.js';
 import { VenueChanges, VenueId, VenueSubmission } from './schemas.js';
 
 /** The path's `venueId`, or a `404` when it can name no Venue. */
@@ -14,8 +22,21 @@ function venueId(raw: string | string[] | undefined): string {
   return id.data;
 }
 
-/** The `/venues` router: mounted by `createApps` after authentication. */
-export function venueRoutes(pool: pg.Pool): Router {
+/**
+ * Locks the Venue's row for the rest of the transaction and checks the caller is its Venue Manager:
+ * `404` when no Venue has the id, `403` for anyone else (ADR-0011: the role alone is not enough).
+ */
+async function lockOwnVenue(client: pg.PoolClient, id: string, callerId: string, action: string): Promise<void> {
+  const venueManagerId = await lockVenueManagerId(client, id);
+  if (venueManagerId === undefined) throw blank(404);
+  if (venueManagerId !== callerId) throw new ForbiddenError(`Only the Venue's Venue Manager can ${action} it`);
+}
+
+/**
+ * The `/venues` router: mounted by `createApps` after authentication. `clock` says which day it is in
+ * Europe/Lisbon, to tell which Bookings have ended.
+ */
+export function venueRoutes(pool: pg.Pool, clock: Clock = systemClock): Router {
   return Router()
     .post('/', requireRole('venue-manager'), async (req, res) => {
       const submission = VenueSubmission.parse(req.body);
@@ -32,11 +53,20 @@ export function venueRoutes(pool: pg.Pool): Router {
       const id = venueId(req.params.venueId);
       const changes = VenueChanges.parse(req.body);
       await withTransaction(pool, async (client) => {
-        const venueManagerId = await lockVenueManagerId(client, id);
-        if (venueManagerId === undefined) throw blank(404);
-        // ADR-0011: the role alone is not enough; only the Venue's own Venue Manager changes it.
-        if (venueManagerId !== req.user!.id) throw new ForbiddenError("Only the Venue's Venue Manager can change it");
+        await lockOwnVenue(client, id, req.user!.id, 'change');
         await updateVenue(client, id, changes);
+      });
+      res.status(204).end();
+    })
+    .delete('/:venueId', requireRole('venue-manager'), async (req, res) => {
+      const id = venueId(req.params.venueId);
+      await withTransaction(pool, async (client) => {
+        // The lock also holds off a new Booking of this Venue (its foreign key needs the row) until we commit.
+        await lockOwnVenue(client, id, req.user!.id, 'remove');
+        if (await hasBookingNotEnded(client, id, clock.today())) {
+          throw new Problem(409, '/problems/venue-has-bookings', 'The Venue has Bookings that have not ended');
+        }
+        await deleteVenue(client, id);
       });
       res.status(204).end();
     });

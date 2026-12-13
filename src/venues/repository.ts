@@ -105,6 +105,24 @@ export async function lockVenueManagerId(db: Db, id: string): Promise<string | u
   return rows[0]?.venue_manager_id;
 }
 
+/**
+ * Whether the Venue has a Booking that has not ended on `today` (`YYYY-MM-DD`, Europe/Lisbon).
+ * A Booking has ended once its last day is past; `days` is stored as `[firstDay, lastDay + 1)`,
+ * so `upper(days)` is the day after its last day.
+ */
+export async function hasBookingNotEnded(db: Db, venueId: string, today: string): Promise<boolean> {
+  const { rows } = await db.query<{ not_ended: boolean }>(
+    'SELECT EXISTS (SELECT 1 FROM booking WHERE venue_id = $1 AND upper(days) > $2::date) AS not_ended',
+    [venueId, today],
+  );
+  return rows[0]!.not_ended;
+}
+
+/** Removes the Venue; `ON DELETE CASCADE` removes its Bookings with it. */
+export async function deleteVenue(db: Db, id: string): Promise<void> {
+  await db.query('DELETE FROM venue WHERE id = $1', [id]);
+}
+
 /** Sets each given detail; lists replace the stored list whole. */
 export async function updateVenue(db: Db, id: string, changes: VenueChanges): Promise<void> {
   // Column names come from this fixed list, never from the request; every value is a parameter.
