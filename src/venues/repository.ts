@@ -1,5 +1,5 @@
 import type pg from 'pg';
-import type { VenueSubmission } from './schemas.js';
+import type { VenueChanges, VenueSubmission } from './schemas.js';
 
 /** A Venue as `openapi.yaml`'s `Venue` schema returns it. */
 export interface Venue extends VenueSubmission {
@@ -90,4 +90,40 @@ export async function insertVenue(db: Db, id: string, venueManagerId: string, v:
 export async function findVenue(db: Db, id: string): Promise<Venue | undefined> {
   const { rows } = await db.query<VenueRow>(`SELECT ${COLUMNS} FROM venue WHERE id = $1`, [id]);
   return rows[0] && toVenue(rows[0]);
+}
+
+/**
+ * Locks the Venue's row until the transaction ends and returns its Venue Manager, or `undefined` when
+ * no Venue has this id. Run it inside `withTransaction` so the ownership check and the change that
+ * follows see the same row.
+ */
+export async function lockVenueManagerId(db: Db, id: string): Promise<string | undefined> {
+  const { rows } = await db.query<{ venue_manager_id: string }>(
+    'SELECT venue_manager_id FROM venue WHERE id = $1 FOR UPDATE',
+    [id],
+  );
+  return rows[0]?.venue_manager_id;
+}
+
+/** Sets each given detail; lists replace the stored list whole. */
+export async function updateVenue(db: Db, id: string, changes: VenueChanges): Promise<void> {
+  // Column names come from this fixed list, never from the request; every value is a parameter.
+  const columns: [column: string, value: unknown][] = [];
+  if (changes.name !== undefined) columns.push(['name', changes.name]);
+  if (changes.address !== undefined) {
+    columns.push(['street', changes.address.street], ['postal_code', changes.address.postalCode], ['city', changes.address.city]);
+  }
+  if (changes.coordinates !== undefined) {
+    columns.push(['latitude', changes.coordinates.latitude], ['longitude', changes.coordinates.longitude]);
+  }
+  if (changes.capacity !== undefined) columns.push(['capacity', changes.capacity]);
+  if (changes.area !== undefined) columns.push(['area', changes.area]);
+  if (changes.pricePerDay !== undefined) columns.push(['price_per_day', changes.pricePerDay]);
+  if (changes.type !== undefined) columns.push(['type', changes.type]);
+  if (changes.images !== undefined) columns.push(['images', JSON.stringify(changes.images)]);
+  if (changes.equipment !== undefined) columns.push(['equipment', JSON.stringify(changes.equipment)]);
+  if (changes.rooms !== undefined) columns.push(['rooms', JSON.stringify(changes.rooms)]);
+
+  const set = columns.map(([column], i) => `${column} = $${i + 2}`).join(', ');
+  await db.query(`UPDATE venue SET ${set} WHERE id = $1`, [id, ...columns.map(([, value]) => value)]);
 }
