@@ -1,7 +1,7 @@
 import type { Server } from 'node:http';
 import { once } from 'node:events';
 import { pathToFileURL } from 'node:url';
-import type { Express } from 'express';
+import { Router, type Express } from 'express';
 import type pg from 'pg';
 import { createApps, type Routes } from './app.js';
 import { createBookingsRouter } from './bookings/routes.js';
@@ -9,6 +9,7 @@ import { createVenueBookingsRouter } from './bookings/venue-routes.js';
 import { loadConfig, type Config } from './config.js';
 import { migrate } from './db/migrate.js';
 import { createPool } from './db/pool.js';
+import { venueRoutes } from './venues/routes.js';
 import { startRatingsRefreshWorker } from './workers/refresh-ratings.js';
 
 async function listen(app: Express, port: number): Promise<Server> {
@@ -20,14 +21,14 @@ async function listen(app: Express, port: number): Promise<Server> {
 const close = (server: Server) => new Promise<void>((resolve, reject) => server.close((e) => (e ? reject(e) : resolve())));
 
 const defaultRoutes = (pool: pg.Pool): Routes => ({
-  venues: createVenueBookingsRouter(pool),
+  venues: Router().use(venueRoutes(pool), createVenueBookingsRouter(pool)),
   bookings: createBookingsRouter(pool),
 });
 
 /**
  * Creates the pool, runs the startup migrations, then opens the public and internal listeners
  * and starts the cached Rating refresh worker.
- * `routes` builds the Tracks B–E routers from the pool; by default Track C's routers are mounted.
+ * `routes` builds the Tracks B–E routers from the pool; by default Tracks B and C are mounted.
  */
 export async function start(config: Config, routes: (pool: pg.Pool) => Routes = defaultRoutes) {
   const pool = createPool(config.databaseUrl);
