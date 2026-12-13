@@ -160,6 +160,16 @@ describe('outgoing RabbitMQ envelopes', () => {
       type: 'BookingConfirmed',
       headers: { 'x-correlation-id': 'corr-123' },
     });
+
+    expect(
+      buildPublishProperties({ messageId, type: 'BookingConfirmed', correlationId: '  corr-456  ' }),
+    ).toEqual({
+      persistent: true,
+      contentType: 'application/json',
+      messageId,
+      type: 'BookingConfirmed',
+      headers: { 'x-correlation-id': 'corr-456' },
+    });
   });
 
   it('prepares routingKey, Buffer content, and publish properties together', () => {

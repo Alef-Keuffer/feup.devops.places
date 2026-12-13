@@ -84,6 +84,8 @@ describe('loadConfig', () => {
     ['JWKS_URI', 'not a url'],
     ['REVIEWS_URL', 'not a url'],
     ['RABBITMQ_URL', 'not a url'],
+    ['RABBITMQ_URL', 'http://localhost:5672'],
+    ['RABBITMQ_URL', 'https://localhost:5672'],
     ['RATINGS_REFRESH_INTERVAL_MS', '0'],
     ['RATINGS_REFRESH_INTERVAL_MS', '-5'],
     ['RATINGS_REFRESH_INTERVAL_MS', 'abc'],
