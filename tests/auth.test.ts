@@ -3,7 +3,7 @@ import type { AddressInfo } from 'node:net';
 import { exportJWK, exportSPKI, generateKeyPair, SignJWT, type JWK } from 'jose';
 import type { Request } from 'express';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import { authenticate, ForbiddenError, requireRole, requireService, UnauthorizedError } from '../src/auth/index.js';
+import { authenticate, ForbiddenError, requireRole, requireService, requireUser, UnauthorizedError } from '../src/auth/index.js';
 
 const issuer = 'https://auth.example.test';
 const audience = 'dcn-event-platform';
@@ -143,6 +143,22 @@ describe('authenticate with JWKS_URI', () => {
   });
 });
 
+describe('requireUser', () => {
+  it('lets an authenticated user through', () => {
+    const next = vi.fn();
+    requireUser({ user: { id: userId, roles: ['client'] } } as Request, {} as never, next);
+    expect(next).toHaveBeenCalledOnce();
+  });
+
+  it('rejects an internal service caller with 403', () => {
+    expect(() => requireUser({ service: 'events' } as Request, {} as never, () => {})).toThrow(ForbiddenError);
+  });
+
+  it('rejects an unauthenticated request with 401', () => {
+    expect(() => requireUser(request(), {} as never, () => {})).toThrow(UnauthorizedError);
+  });
+});
+
 describe('requireRole', () => {
   const guard = requireRole('venue-manager');
   const withRoles = (roles: string[]) => ({ user: { id: userId, roles } }) as Request;
@@ -157,6 +173,10 @@ describe('requireRole', () => {
     expect(() => guard(withRoles([role]), {} as never, () => {})).toThrow(ForbiddenError);
   });
 
+  it('rejects an internal service caller with 403', () => {
+    expect(() => guard({ service: 'events' } as Request, {} as never, () => {})).toThrow(ForbiddenError);
+  });
+
   it('rejects an unauthenticated request with 401', () => {
     expect(() => guard(request(), {} as never, () => {})).toThrow(UnauthorizedError);
   });
@@ -165,13 +185,18 @@ describe('requireRole', () => {
 describe('requireService', () => {
   const call = (guard: ReturnType<typeof requireService>, name?: string) => {
     const next = vi.fn();
-    guard(request(name === undefined ? {} : { 'x-service-name': name }), {} as never, next);
-    return next;
+    const req = request(name === undefined ? {} : { 'x-service-name': name });
+    guard(req, {} as never, next);
+    return { next, req };
   };
 
-  it('accepts every allowed service', () => {
-    expect(call(requireService('events', 'tickets'), 'events')).toHaveBeenCalledOnce();
-    expect(call(requireService('events', 'tickets'), 'tickets')).toHaveBeenCalledOnce();
+  it('accepts every allowed service and records req.service', () => {
+    const events = call(requireService('events', 'tickets'), 'events');
+    expect(events.next).toHaveBeenCalledOnce();
+    expect(events.req.service).toBe('events');
+    const tickets = call(requireService('events', 'tickets'), 'tickets');
+    expect(tickets.next).toHaveBeenCalledOnce();
+    expect(tickets.req.service).toBe('tickets');
   });
 
   it.each([['tickets'], ['billing'], ['']])('rejects %j where only events is allowed with 403', (name) => {
