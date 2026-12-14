@@ -692,23 +692,33 @@ components:
       properties:
         name:
           type: string
+          minLength: 1
+          pattern: '\S'
           examples: [Coliseu do Porto]
         address:
           type: object
           required: [street, postalCode, city]
+          additionalProperties: false
           properties:
             street:
               type: string
+              minLength: 1
+              pattern: '\S'
               examples: [Rua de Passos Manuel 137]
             postalCode:
               type: string
+              minLength: 1
+              pattern: '\S'
               examples: [4000-385]
             city:
               type: string
+              minLength: 1
+              pattern: '\S'
               examples: [Porto]
         coordinates:
           type: object
           required: [latitude, longitude]
+          additionalProperties: false
           properties:
             latitude:
               type: number
@@ -741,9 +751,12 @@ components:
           items:
             type: object
             required: [item, quantity]
+            additionalProperties: false
             properties:
               item:
                 type: string
+                minLength: 1
+                pattern: '\S'
                 examples: [projector]
               quantity:
                 type: integer
@@ -794,9 +807,12 @@ components:
     Room:
       type: object
       required: [name, capacity, area, layoutImage]
+      additionalProperties: false
       properties:
         name:
           type: string
+          minLength: 1
+          pattern: '\S'
         capacity:
           type: integer
           minimum: 1

@@ -204,6 +204,17 @@ describe('POST /venues (submitVenue)', () => {
     ['a capacity below 1', { ...submission, capacity: 0 }],
     ['a capacity past INTEGER', { ...submission, capacity: 2 ** 31 }],
     ['a latitude out of range', { ...submission, coordinates: { latitude: 91, longitude: 0 } }],
+    ['an empty name', { ...submission, name: '' }],
+    ['a blank name', { ...submission, name: '   ' }],
+    ['an empty street', { ...submission, address: { ...submission.address, street: '' } }],
+    ['an empty postalCode', { ...submission, address: { ...submission.address, postalCode: '' } }],
+    ['a blank city', { ...submission, address: { ...submission.address, city: '   ' } }],
+    ['an empty equipment item', { ...submission, equipment: [{ item: '', quantity: 1 }] }],
+    ['a blank Room name', { ...submission, rooms: [{ ...submission.rooms[0], name: ' ' }] }],
+    ['an unknown address property', { ...submission, address: { ...submission.address, country: 'PT' } }],
+    ['an unknown coordinates property', { ...submission, coordinates: { ...submission.coordinates, altitude: 100 } }],
+    ['an unknown equipment property', { ...submission, equipment: [{ item: 'projector', quantity: 1, brand: 'X' }] }],
+    ['an unknown Room property', { ...submission, rooms: [{ ...submission.rooms[0], floor: 2 }] }],
     ['no body', undefined],
   ])('answers 400 to %s', async (_, body) => {
     const res = await call('POST', '/venues', await bearer('venue-manager'), body);
@@ -308,6 +319,10 @@ describe('PATCH /venues/{venueId} (updateVenue)', () => {
     ['a bad Amount', { pricePerDay: '1.5' }],
     ['an address missing its city', { address: { street: 'Rua A', postalCode: '4000-001' } }],
     ['a null detail', { name: null }],
+    ['an empty name', { name: '' }],
+    ['a blank city', { address: { ...submission.address, city: '  ' } }],
+    ['an empty Room name', { rooms: [{ ...submission.rooms[0], name: '' }] }],
+    ['an unknown address property', { address: { ...submission.address, country: 'PT' } }],
   ])('answers 400 to %s and leaves the Venue unchanged', async (_, body) => {
     const id = await submitVenue();
     const res = await call('PATCH', `/venues/${id}`, await bearer('venue-manager'), body);

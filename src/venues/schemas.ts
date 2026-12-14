@@ -25,23 +25,25 @@ const MAX_INTEGER = 2_147_483_647;
 /** A count stored in a PostgreSQL `INTEGER` column. */
 const Count = z.int().min(1).max(MAX_INTEGER);
 
-const Room = z.object({
-  name: z.string(),
+const Text = z.string().regex(/\S/, { message: 'Expected text that is not blank' });
+
+const Room = z.strictObject({
+  name: Text,
   capacity: Count,
   area: z.number().positive(),
   layoutImage: z.url(),
 });
 
 const details = {
-  name: z.string(),
-  address: z.object({ street: z.string(), postalCode: z.string(), city: z.string() }),
-  coordinates: z.object({ latitude: z.number().min(-90).max(90), longitude: z.number().min(-180).max(180) }),
+  name: Text,
+  address: z.strictObject({ street: Text, postalCode: Text, city: Text }),
+  coordinates: z.strictObject({ latitude: z.number().min(-90).max(90), longitude: z.number().min(-180).max(180) }),
   capacity: Count,
   area: z.number().positive(),
   pricePerDay: Amount,
   type: VenueType,
   images: z.array(z.url()),
-  equipment: z.array(z.object({ item: z.string(), quantity: z.int().min(1) })),
+  equipment: z.array(z.strictObject({ item: Text, quantity: z.int().min(1) })),
   rooms: z.array(Room),
 };
 
