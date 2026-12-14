@@ -15,8 +15,7 @@ export interface Routes {
   operational?: Router;
 }
 
-// Health placeholders remain until the resilience track implements the database checks.
-const placeholderOperational = () =>
+const fallbackOperational = () =>
   Router()
     .get('/health/live', (_req, res) => res.json({ status: 'ok' }))
     .get('/health/ready', (_req, res) => res.json({ status: 'ok' }));
@@ -57,7 +56,7 @@ export function createApps({ jwt, ...routes }: { jwt: Config['jwt'] } & Routes):
 
   const internalApp = express();
   internalApp.use(correlationIdMiddleware, requestMetrics('internal'));
-  internalApp.use(routes.operational ?? placeholderOperational());
+  internalApp.use(routes.operational ?? fallbackOperational());
   internalApp.get('/metrics', metricsHandler);
   internalApp.use('/docs', docsRouter());
   internalApp.use('/venues', preserveRouteBaseUrl, bearerOrService(venuesService), express.json(), venues);

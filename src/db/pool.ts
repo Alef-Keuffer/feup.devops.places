@@ -1,7 +1,12 @@
 import pg from 'pg';
+import { logger } from '../logger.js';
 
 export function createPool(databaseUrl: string): pg.Pool {
-  return new pg.Pool({ connectionString: databaseUrl });
+  const pool = new pg.Pool({ connectionString: databaseUrl });
+  pool.on('error', (err) => {
+    logger.error({ err }, 'Unexpected PostgreSQL idle client error');
+  });
+  return pool;
 }
 
 /** Runs `fn` on one client between BEGIN and COMMIT, rolling back if it throws. */

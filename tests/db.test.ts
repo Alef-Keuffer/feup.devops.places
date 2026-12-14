@@ -1,9 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import { PostgreSqlContainer, type StartedPostgreSqlContainer } from '@testcontainers/postgresql';
 import type pg from 'pg';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { migrate } from '../src/db/migrate.js';
 import { createPool, withTransaction } from '../src/db/pool.js';
+import { logger } from '../src/logger.js';
 
 let container: StartedPostgreSqlContainer;
 let pool: pg.Pool;
@@ -108,5 +109,18 @@ describe('withTransaction', () => {
     ).rejects.toThrow('boom');
     const { rows } = await pool.query('SELECT listed FROM venue WHERE id = $1', [venue]);
     expect(rows[0].listed).toBe(true);
+  });
+});
+
+describe('createPool', () => {
+  it('handles and logs idle client errors via Pino without crashing', () => {
+    const errorSpy = vi.spyOn(logger, 'error').mockImplementation(() => {});
+    const idleError = new Error('terminating connection due to administrator command');
+    try {
+      expect(() => pool.emit('error', idleError, {} as pg.PoolClient)).not.toThrow();
+      expect(errorSpy).toHaveBeenCalledWith({ err: idleError }, 'Unexpected PostgreSQL idle client error');
+    } finally {
+      errorSpy.mockRestore();
+    }
   });
 });
