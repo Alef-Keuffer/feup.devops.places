@@ -2,21 +2,22 @@ import amqplib, { type Channel, type ChannelModel, type ConfirmChannel, type Opt
 import type { Logger } from 'pino';
 import { logger as serviceLogger } from '../logger.js';
 
+// G4's broker lets the g5-places user declare only `places` and `g5.`-prefixed names (ADR-0009, issue #115).
 export const RABBITMQ_TOPOLOGY = {
   exchanges: {
     places: 'places',
     events: 'events',
-    dlx: 'places.dlx',
+    dlx: 'g5.dlx',
   },
   queues: {
-    eventCancelled: 'places.event-cancelled',
-    eventCancelledDlq: 'places.event-cancelled.dlq',
+    eventCancelled: 'g5.event-cancelled',
+    eventCancelledDlq: 'g5.event-cancelled.dlq',
   },
   routingKeys: {
     bookingConfirmed: 'BookingConfirmed',
     bookingCancelled: 'BookingCancelled',
     eventCancelled: 'EventCancelled',
-    eventCancelledDlq: 'places.event-cancelled.dlq',
+    eventCancelledDlq: 'g5.event-cancelled.dlq',
   },
 } as const;
 
@@ -111,14 +112,15 @@ export function computeReconnectDelayMs(attempt: number, options?: BackoffOption
 
 /**
  * Idempotently declares Places' RabbitMQ exchanges, DLX, queues, and bindings (ADR-0009, I5).
+ * G2 owns `events`, so Places only checks it passively; a missing `events` fails the connect and retries.
  */
 export async function assertTopology(
-  channel: Pick<Channel, 'assertExchange' | 'assertQueue' | 'bindQueue'>,
+  channel: Pick<Channel, 'assertExchange' | 'checkExchange' | 'assertQueue' | 'bindQueue'>,
 ): Promise<void> {
   const { exchanges, queues, routingKeys } = RABBITMQ_TOPOLOGY;
 
   await channel.assertExchange(exchanges.places, 'topic', { durable: true });
-  await channel.assertExchange(exchanges.events, 'topic', { durable: true });
+  await channel.checkExchange(exchanges.events);
   await channel.assertExchange(exchanges.dlx, 'direct', { durable: true });
 
   await channel.assertQueue(queues.eventCancelledDlq, { durable: true });

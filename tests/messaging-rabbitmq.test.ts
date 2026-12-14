@@ -12,7 +12,7 @@ import {
 } from '../src/messaging/rabbitmq.js';
 
 interface RecordedCall {
-  op: 'assertExchange' | 'assertQueue' | 'bindQueue';
+  op: 'assertExchange' | 'checkExchange' | 'assertQueue' | 'bindQueue';
   args: unknown[];
 }
 
@@ -23,6 +23,11 @@ class FakeChannel extends EventEmitter {
   async assertExchange(exchange: string, type: string, options?: Options.AssertExchange) {
     this.calls.push({ op: 'assertExchange', args: [exchange, type, options] });
     return { exchange };
+  }
+
+  async checkExchange(exchange: string) {
+    this.calls.push({ op: 'checkExchange', args: [exchange] });
+    return {};
   }
 
   async assertQueue(queue?: string, options?: Options.AssertQueue) {
@@ -136,13 +141,22 @@ describe('computeReconnectDelayMs', () => {
 });
 
 describe('assertTopology', () => {
-  it('idempotently asserts exchanges, DLX, DLQ, and EventCancelled queue binding', async () => {
+  it('uses only names the g5-places user on G4\'s broker may declare (issue #115)', () => {
+    expect(RABBITMQ_TOPOLOGY.exchanges).toEqual({ places: 'places', events: 'events', dlx: 'g5.dlx' });
+    expect(RABBITMQ_TOPOLOGY.queues).toEqual({
+      eventCancelled: 'g5.event-cancelled',
+      eventCancelledDlq: 'g5.event-cancelled.dlq',
+    });
+    expect(RABBITMQ_TOPOLOGY.routingKeys.eventCancelledDlq).toBe('g5.event-cancelled.dlq');
+  });
+
+  it('idempotently asserts its own exchanges, DLX, DLQ, and EventCancelled queue binding, and only checks G2\'s events exchange', async () => {
     const channel = new FakeChannel();
     await assertTopology(channel as unknown as Channel);
 
     expect(channel.calls).toEqual([
       { op: 'assertExchange', args: [RABBITMQ_TOPOLOGY.exchanges.places, 'topic', { durable: true }] },
-      { op: 'assertExchange', args: [RABBITMQ_TOPOLOGY.exchanges.events, 'topic', { durable: true }] },
+      { op: 'checkExchange', args: [RABBITMQ_TOPOLOGY.exchanges.events] },
       { op: 'assertExchange', args: [RABBITMQ_TOPOLOGY.exchanges.dlx, 'direct', { durable: true }] },
       { op: 'assertQueue', args: [RABBITMQ_TOPOLOGY.queues.eventCancelledDlq, { durable: true }] },
       {

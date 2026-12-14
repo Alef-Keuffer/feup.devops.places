@@ -20,8 +20,8 @@ x-places-common: &places-common
   depends_on:
     postgres:
       condition: service_healthy
-    rabbitmq:
-      condition: service_healthy
+    rabbitmq-init:
+      condition: service_completed_successfully
     loki:
       condition: service_started
     tempo:
@@ -73,6 +73,26 @@ services:
       interval: 5s
       timeout: 5s
       retries: 10
+
+  # G2 owns the `events` exchange, and Places only checks it passively (ADR-0009, issue #115).
+  # Locally, this one-shot job creates it, as G2 does in production. A boot-time
+  # `load_definitions` would stop RabbitMQ from creating RABBITMQ_USER, so it is not used.
+  rabbitmq-init:
+    image: rabbitmq:4-management-alpine
+    restart: on-failure
+    entrypoint:
+      - rabbitmqadmin
+      - --host=rabbitmq
+      - --username=${RABBITMQ_USER}
+      - --password=${RABBITMQ_PASSWORD}
+      - declare
+      - exchange
+      - --name=events
+      - --type=topic
+      - --durable=true
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
 
   places-1:
     <<: *places-common

@@ -127,7 +127,7 @@ function safeNack(
 
 /**
  * Processes one `EventCancelled` AMQP delivery with manual ack/nack semantics:
- * - Malformed JSON or invalid envelope schema -> `nack(msg, false, false)` to `places.event-cancelled.dlq`.
+ * - Malformed JSON or invalid envelope schema -> `nack(msg, false, false)` to `g5.event-cancelled.dlq`.
  * - Valid envelope -> transactional delete + `BookingCancelled` outbox insert, then `ack(msg)`.
  * - Transient DB/processing failure -> `nack(msg, false, true)` for redelivery.
  */
@@ -190,7 +190,7 @@ export async function processEventCancelledDelivery(
 }
 
 /**
- * Registers the competing `EventCancelled` consumer on `places.event-cancelled` via `RabbitMQManager`
+ * Registers the competing `EventCancelled` consumer on `g5.event-cancelled` via `RabbitMQManager`
  * so it subscribes immediately when connected and automatically re-subscribes after reconnects.
  */
 export async function startEventCancelledConsumer(
