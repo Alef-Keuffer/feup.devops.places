@@ -1,11 +1,12 @@
 import type { Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import express from 'express';
+import express, { Router } from 'express';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { ForbiddenError, UnauthorizedError } from '../src/auth/index.js';
 import { notFound, Problem, problemHandler } from '../src/errors.js';
 import { logger } from '../src/logger.js';
+import { preserveRouteBaseUrl } from '../src/metrics.js';
 
 let server: Server;
 let base: string;
@@ -41,6 +42,14 @@ beforeAll(async () => {
   };
   for (const [name, fn] of Object.entries(routes)) app.get(`/${name}`, fn);
   app.post('/echo', (req, res) => res.json(req.body));
+  const subRouter = Router()
+    .get('/', () => {
+      throw new Error('sub-router root crash');
+    })
+    .get('/:venueId', () => {
+      throw new Error('sub-router param crash');
+    });
+  app.use('/venues', preserveRouteBaseUrl, subRouter);
   app.use(notFound);
   app.use(problemHandler);
   server = await new Promise<Server>((resolve) => {
@@ -118,6 +127,28 @@ describe('problemHandler', () => {
       'HTTP request failed',
     );
     log.mockRestore();
+  });
+
+  it('preserves mounted router baseUrl and strips trailing slashes in 5xx error logs', async () => {
+    const log = vi.spyOn(logger, 'error').mockImplementation(() => {});
+    try {
+      const rootCrash = await problem('/venues');
+      expect(rootCrash.status).toBe(500);
+      expect(log).toHaveBeenCalledWith(
+        { errorName: 'Error', method: 'GET', route: '/venues' },
+        'HTTP request failed',
+      );
+
+      log.mockClear();
+      const paramCrash = await problem('/venues/abc-123');
+      expect(paramCrash.status).toBe(500);
+      expect(log).toHaveBeenCalledWith(
+        { errorName: 'Error', method: 'GET', route: '/venues/:venueId' },
+        'HTTP request failed',
+      );
+    } finally {
+      log.mockRestore();
+    }
   });
 
   it('answers 404 about:blank for an unknown path', async () => {

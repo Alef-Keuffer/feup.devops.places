@@ -20,8 +20,8 @@ export function parsePathId(raw: string | string[] | undefined): string {
 }
 
 export function readCorrelationId(req: Request): string | null {
-  const header = req.header('x-correlation-id');
-  if (header !== undefined && header.trim() !== '') return header;
+  const header = req.header('x-correlation-id')?.trim();
+  if (header !== undefined && header !== '') return header;
   return currentCorrelationId() ?? null;
 }
 

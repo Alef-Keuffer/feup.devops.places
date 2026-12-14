@@ -28,6 +28,7 @@ describe('loadConfig', () => {
       REVIEWS_URL: 'http://reviews.internal:8000',
       RATINGS_REFRESH_INTERVAL_MS: '60000',
       RABBITMQ_URL: 'amqp://places:secret@rabbitmq:5672',
+      LOKI_URL: 'http://loki:3100',
     });
     expect(config.publicPort).toBe(8080);
     expect(config.internalPort).toBe(8081);
@@ -36,6 +37,7 @@ describe('loadConfig', () => {
     expect(config.reviewsUrl).toBe('http://reviews.internal:8000');
     expect(config.ratingsRefreshIntervalMs).toBe(60_000);
     expect(config.rabbitmqUrl).toBe('amqp://places:secret@rabbitmq:5672');
+    expect(config.lokiUrl).toBe('http://loki:3100');
   });
 
   it('accepts amqps URLs for RABBITMQ_URL', () => {
@@ -61,11 +63,13 @@ describe('loadConfig', () => {
       REVIEWS_URL: '',
       RATINGS_REFRESH_INTERVAL_MS: '',
       RABBITMQ_URL: '',
+      LOKI_URL: '',
     });
     expect(config.publicPort).toBe(3000);
     expect(config.jwt).not.toHaveProperty('publicKeyPem');
     expect(config).not.toHaveProperty('reviewsUrl');
     expect(config).not.toHaveProperty('rabbitmqUrl');
+    expect(config).not.toHaveProperty('lokiUrl');
     expect(config.ratingsRefreshIntervalMs).toBe(300_000);
   });
 
@@ -86,6 +90,7 @@ describe('loadConfig', () => {
     ['RABBITMQ_URL', 'not a url'],
     ['RABBITMQ_URL', 'http://localhost:5672'],
     ['RABBITMQ_URL', 'https://localhost:5672'],
+    ['LOKI_URL', 'not a url'],
     ['RATINGS_REFRESH_INTERVAL_MS', '0'],
     ['RATINGS_REFRESH_INTERVAL_MS', '-5'],
     ['RATINGS_REFRESH_INTERVAL_MS', 'abc'],

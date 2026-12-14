@@ -2,6 +2,7 @@ import { STATUS_CODES } from 'node:http';
 import type { ErrorRequestHandler, RequestHandler } from 'express';
 import { z } from 'zod';
 import { requestLogger } from './logger.js';
+import { routeLabel } from './metrics.js';
 
 /** An RFC 9457 problem. `type` is a `/problems/...` URI from `openapi.yaml`, or `about:blank`. */
 export class Problem extends Error {
@@ -49,7 +50,7 @@ export const problemHandler: ErrorRequestHandler = (error, req, res, _next) => {
         errorName: error instanceof Error ? error.name : 'UnknownError',
         ...(typeof errorCode === 'string' && { errorCode }),
         method: req.method,
-        route: req.route?.path,
+        route: routeLabel(req, res),
       },
       'HTTP request failed',
     );
