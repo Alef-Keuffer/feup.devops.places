@@ -62,17 +62,20 @@ check_grafana() {
 
 check_ci_workflow() {
   local root=$1
-  local workflows
-  workflows=$(find "$root/.github/workflows" -maxdepth 1 -type f \( -name '*.yml' -o -name '*.yaml' \) 2>/dev/null)
-  if [ -z "$workflows" ]; then
+  local workflows=()
+  local wf
+  while IFS= read -r wf; do
+    workflows+=("$wf")
+  done < <(find "$root/.github/workflows" -maxdepth 1 -type f \( -name '*.yml' -o -name '*.yaml' \) 2>/dev/null)
+  if [ "${#workflows[@]}" -eq 0 ]; then
     echo "[I7] FAIL: no GitHub Actions workflows found"
     return 1
   fi
-  if ! grep -qiE '(docker build|build-push-action)' $workflows 2>/dev/null; then
+  if ! grep -qiE '(docker build|build-push-action)' "${workflows[@]}" 2>/dev/null; then
     echo "[I7] FAIL: no CI workflow builds the Docker image"
     return 1
   fi
-  if ! grep -qiE '(coverage|vitest|jest|pytest)' $workflows 2>/dev/null; then
+  if ! grep -qiE '(--coverage|test:coverage|\bcoverage\b)' "${workflows[@]}" 2>/dev/null; then
     echo "[I7] FAIL: no CI workflow runs tests with coverage"
     return 1
   fi
@@ -95,6 +98,8 @@ self_test() {
   printf '{"title":"Places"}\n' > "$repo/observability/grafana/places-dashboard.json"
   check_grafana "$repo" || { echo "self-test FAIL: valid Grafana JSON failed"; return 1; }
   check_ci_workflow "$repo" >/dev/null && { echo "self-test FAIL: missing CI passed"; return 1; }
+  printf 'on: [push, pull_request]\njobs:\n  ci:\n    steps:\n      - run: npx vitest run\n      - run: docker build .\n' > "$repo/.github/workflows/ci.yml"
+  check_ci_workflow "$repo" >/dev/null && { echo "self-test FAIL: CI without coverage passed"; return 1; }
   printf 'on: [push, pull_request]\njobs:\n  ci:\n    steps:\n      - run: npx vitest run --coverage\n      - run: docker build .\n' > "$repo/.github/workflows/ci.yml"
   check_ci_workflow "$repo" || { echo "self-test FAIL: valid CI workflow failed"; return 1; }
   echo "self-test ok"
@@ -116,7 +121,7 @@ fi
 
 echo "== [I2] OpenAPI lint"
 if [ -f openapi.yaml ]; then
-  npx --yes @redocly/cli lint openapi.yaml || { echo "[I2] FAIL: openapi.yaml does not lint clean"; status=1; }
+  npm run lint:openapi || { echo "[I2] FAIL: openapi.yaml does not lint clean"; status=1; }
 else
   echo "[I2] FAIL: missing openapi.yaml"
   status=1
