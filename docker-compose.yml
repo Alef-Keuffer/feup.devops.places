@@ -1,8 +1,10 @@
 x-places-common: &places-common
+  image: places:local
   build:
     context: .
     dockerfile: Dockerfile
   restart: on-failure
+  stop_grace_period: 15s
   environment:
     DATABASE_URL: postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
     RABBITMQ_URL: amqp://${RABBITMQ_USER}:${RABBITMQ_PASSWORD}@rabbitmq:5672

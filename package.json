@@ -11,6 +11,7 @@
     "build": "tsc -p tsconfig.build.json",
     "start": "node --import ./dist/tracing.js dist/server.js",
     "typecheck": "tsc --noEmit",
+    "lint:openapi": "redocly lint openapi.yaml",
     "test": "vitest run --coverage",
     "test:coverage": "vitest run --coverage"
   },
@@ -29,6 +30,7 @@
     "zod": "^4.6.7"
   },
   "devDependencies": {
+    "@redocly/cli": "^2.92.0",
     "@testcontainers/postgresql": "^12.2.2",
     "@types/express": "^5.0.6",
     "@types/node": "^24.19.4",
