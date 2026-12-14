@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import type pg from 'pg';
+import { requestLogger } from './logger.js';
 
 export interface HealthState {
   isDraining(): boolean;
@@ -18,13 +19,18 @@ export function healthRoutes(pool: pg.Pool, state: HealthState): Router {
 
       let timeout: NodeJS.Timeout | undefined;
       try {
+        const query = pool.query('SELECT 1');
+        // Prevent an unhandled rejection if the query fails after the timeout wins the race.
+        query.catch(() => {});
         await Promise.race([
-          pool.query('SELECT 1'),
+          query,
           new Promise<never>((_resolve, reject) => {
             timeout = setTimeout(() => reject(new Error('PostgreSQL health check timed out')), 1000);
+            timeout.unref();
           }),
         ]);
-      } catch {
+      } catch (err) {
+        requestLogger().warn({ err }, 'PostgreSQL readiness check failed');
         return res.status(503).json({ status: 'unavailable', dependencies: { postgres: 'down' } });
       } finally {
         if (timeout) clearTimeout(timeout);
