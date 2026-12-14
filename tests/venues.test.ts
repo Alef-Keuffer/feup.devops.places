@@ -222,6 +222,24 @@ describe('POST /venues (submitVenue)', () => {
     expect(res.headers.get('content-type')).toMatch(/^application\/problem\+json/);
     expect(await res.json()).toMatchObject({ type: 'about:blank', title: 'Bad Request', status: 400 });
   });
+
+  it('trims leading and trailing whitespace from Venue text fields', async () => {
+    const res = await call('POST', '/venues', await bearer('venue-manager'), {
+      ...submission,
+      name: '  Coliseu do Porto  ',
+      address: { street: ' Rua de Passos Manuel 137 ', postalCode: ' 4000-385 ', city: '  Porto  ' },
+      equipment: [{ item: ' projector ', quantity: 1 }],
+      rooms: [{ ...submission.rooms[0], name: '  Sala Principal  ' }],
+    });
+    expect(res.status).toBe(201);
+    const created = await res.json();
+    expect(created).toMatchObject({
+      name: 'Coliseu do Porto',
+      address: { street: 'Rua de Passos Manuel 137', postalCode: '4000-385', city: 'Porto' },
+      equipment: [{ item: 'projector', quantity: 1 }],
+      rooms: [{ ...submission.rooms[0], name: 'Sala Principal' }],
+    });
+  });
 });
 
 describe('PATCH /venues/{venueId} (updateVenue)', () => {
@@ -330,6 +348,19 @@ describe('PATCH /venues/{venueId} (updateVenue)', () => {
     expect(res.headers.get('content-type')).toMatch(/^application\/problem\+json/);
     expect(await res.json()).toMatchObject({ type: 'about:blank', title: 'Bad Request', status: 400 });
     expect(await venueAt(id)).toEqual({ ...submission, id, venueManagerId, listed: true, roomCount: 2 });
+  });
+
+  it('trims leading and trailing whitespace from updated text fields', async () => {
+    const id = await submitVenue();
+    const res = await call('PATCH', `/venues/${id}`, await bearer('venue-manager'), {
+      name: '  Coliseu Porto Ageas  ',
+      address: { street: ' Rua Nova ', postalCode: ' 4000-001 ', city: '  Gaia  ' },
+    });
+    expect(res.status).toBe(204);
+    expect(await venueAt(id)).toMatchObject({
+      name: 'Coliseu Porto Ageas',
+      address: { street: 'Rua Nova', postalCode: '4000-001', city: 'Gaia' },
+    });
   });
 });
 
