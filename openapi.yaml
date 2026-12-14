@@ -683,6 +683,11 @@ components:
       description: An amount in EUR, with two decimals.
       pattern: '^(0|[1-9][0-9]*)\.[0-9]{2}$'
       examples: ['800.00']
+    NonBlankText:
+      type: string
+      description: A non-blank text value (leading and trailing whitespace is trimmed on write).
+      minLength: 1
+      pattern: '\S'
     VenueType:
       type: string
       enum: [open-air, stadium, pavilion, auditorium, "conference centre", other]
@@ -691,24 +696,26 @@ components:
       description: The details of a Venue that its Venue Manager sets.
       properties:
         name:
-          type: string
+          $ref: '#/components/schemas/NonBlankText'
           examples: [Coliseu do Porto]
         address:
           type: object
           required: [street, postalCode, city]
+          unevaluatedProperties: false
           properties:
             street:
-              type: string
+              $ref: '#/components/schemas/NonBlankText'
               examples: [Rua de Passos Manuel 137]
             postalCode:
-              type: string
+              $ref: '#/components/schemas/NonBlankText'
               examples: [4000-385]
             city:
-              type: string
+              $ref: '#/components/schemas/NonBlankText'
               examples: [Porto]
         coordinates:
           type: object
           required: [latitude, longitude]
+          unevaluatedProperties: false
           properties:
             latitude:
               type: number
@@ -741,9 +748,10 @@ components:
           items:
             type: object
             required: [item, quantity]
+            unevaluatedProperties: false
             properties:
               item:
-                type: string
+                $ref: '#/components/schemas/NonBlankText'
                 examples: [projector]
               quantity:
                 type: integer
@@ -794,9 +802,10 @@ components:
     Room:
       type: object
       required: [name, capacity, area, layoutImage]
+      unevaluatedProperties: false
       properties:
         name:
-          type: string
+          $ref: '#/components/schemas/NonBlankText'
         capacity:
           type: integer
           minimum: 1
