@@ -10,7 +10,7 @@ import { loadConfig, type Config } from './config.js';
 import { migrate } from './db/migrate.js';
 import { createPool } from './db/pool.js';
 import { healthRoutes } from './health.js';
-import { logger } from './logger.js';
+import { configureLogger, logger } from './logger.js';
 import { startEventCancelledConsumer, type EventCancelledConsumer } from './messaging/event-cancelled-consumer.js';
 import { createOutboxRelay, type OutboxRelay } from './messaging/outbox-relay.js';
 import {
@@ -21,7 +21,7 @@ import {
 import { setOutboxPending, setRabbitmqConnected } from './metrics.js';
 import { shutdownTracing } from './tracing.js';
 import { venueRoutes } from './venues/routes.js';
-import { startRatingsRefreshWorker } from './workers/refresh-ratings.js';
+import { createPinoRatingsLogger, startRatingsRefreshWorker } from './workers/refresh-ratings.js';
 
 export interface ShutdownWorker {
   /** Stops accepting new work and waits for work already being handled to finish. */
@@ -106,6 +106,7 @@ export async function start(
     ratingsWorker = startRatingsRefreshWorker(pool, {
       reviewsUrl: config.reviewsUrl,
       intervalMs: config.ratingsRefreshIntervalMs,
+      logger: createPinoRatingsLogger(logger),
     });
     if (config.rabbitmqUrl !== undefined) {
       const messagingLogger = createPinoMessagingLogger(logger);
@@ -201,16 +202,37 @@ export function createShutdownHandler(
   };
 }
 
-if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
+export interface RunServerOptions {
+  env?: NodeJS.ProcessEnv;
+  startServer?: typeof start;
+  exit?: (code: number) => void;
+}
+
+/** Loads validated config, enables Loki logging when configured, starts Places, and flushes logs on fatal startup errors. */
+export async function runServer(options: RunServerOptions = {}): Promise<void> {
+  const {
+    env = process.env,
+    startServer = start,
+    exit = (code) => process.exit(code),
+  } = options;
   try {
-    const running = await start(loadConfig());
+    const config = loadConfig(env);
+    if (config.lokiUrl !== undefined) {
+      configureLogger(config.lokiUrl);
+    }
+    const running = await startServer(config);
     const { public: pub, internal } = running;
     logger.info({ publicAddress: pub.address(), internalAddress: internal.address() }, 'Places listeners started');
-    const shutdown = createShutdownHandler(() => running.stop());
+    const shutdown = createShutdownHandler(() => running.stop(), exit);
     process.once('SIGTERM', () => void shutdown('SIGTERM'));
     process.once('SIGINT', () => void shutdown('SIGINT'));
   } catch (error) {
     logger.fatal({ err: error }, 'Places failed to start');
-    process.exit(1);
+    logger.close();
+    exit(1);
   }
+}
+
+if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
+  await runServer();
 }

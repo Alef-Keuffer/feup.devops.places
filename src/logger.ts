@@ -1,5 +1,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
-import pino, { type Logger } from 'pino';
+import pino, { type DestinationStream, type Logger } from 'pino';
 
 interface RequestLogContext {
   correlationId: string;
@@ -10,12 +10,30 @@ export interface ServiceLogger extends Logger {
   close(): void;
 }
 
+export const REDACT_PATHS = [
+  'authorization',
+  'Authorization',
+  'password',
+  'token',
+  '*.authorization',
+  '*.Authorization',
+  '*.password',
+  '*.token',
+  '*.*.authorization',
+  '*.*.Authorization',
+  '*.*.password',
+  '*.*.token',
+] as const;
+
 const replica = process.env.HOSTNAME ?? 'unknown';
 const requestLogs = new AsyncLocalStorage<RequestLogContext>();
 
-/** Create the service logger, writing JSON to stdout and optionally to Loki. */
-export function createLogger(lokiUrl = process.env.LOKI_URL): ServiceLogger {
-  if (!lokiUrl) return Object.assign(pino({ base: { replica } }), { close() {} });
+/** Create a service logger, writing JSON to stdout (or `destination`) and optionally to Loki. */
+export function createLogger(lokiUrl?: string, destination?: DestinationStream): ServiceLogger {
+  const options = { base: { replica }, redact: [...REDACT_PATHS] };
+  if (!lokiUrl) {
+    return Object.assign(destination ? pino(options, destination) : pino(options), { close() {} });
+  }
 
   const transport = pino.transport({
     targets: [
@@ -26,10 +44,18 @@ export function createLogger(lokiUrl = process.env.LOKI_URL): ServiceLogger {
       },
     ],
   });
-  return Object.assign(pino({ base: { replica } }, transport), { close: () => transport.end() });
+  return Object.assign(pino(options, transport), { close: () => transport.end() });
 }
 
-export const logger = createLogger();
+export let logger: ServiceLogger = createLogger();
+
+/** Reconfigures the shared service logger from validated config (closing the previous instance). */
+export function configureLogger(lokiUrl?: string): ServiceLogger {
+  const previous = logger;
+  logger = createLogger(lokiUrl);
+  previous.close();
+  return logger;
+}
 
 export function withRequestLogContext<T>(correlationId: string, callback: () => T): T {
   return requestLogs.run({ correlationId, logger: logger.child({ correlationId }) }, callback);

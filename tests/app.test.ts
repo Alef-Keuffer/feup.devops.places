@@ -1,10 +1,12 @@
-import type { Server } from 'node:http';
+import http, { type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { Router, type Express } from 'express';
 import { exportSPKI, generateKeyPair, SignJWT } from 'jose';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createApps } from '../src/app.js';
 import { requireRole } from '../src/auth/index.js';
+import { blank, Problem } from '../src/errors.js';
+import { logger } from '../src/logger.js';
 
 const issuer = 'https://auth.example.test';
 const audience = 'dcn-event-platform';
@@ -30,7 +32,29 @@ async function listen(app: Express) {
 // Stand-in for the routers Tracks B and C mount.
 const whoami = Router()
   .get('/', (req, res) => res.json({ user: req.user ?? null, service: req.headers['x-service-name'] ?? null }))
-  .post('/managed', requireRole('venue-manager'), (_req, res) => res.status(201).end());
+  .post('/managed', requireRole('venue-manager'), (_req, res) => res.status(201).end())
+  .get('/:venueId', (req, res) => res.json({ venueId: req.params.venueId }))
+  .get('/:venueId/bad', () => {
+    throw blank(400, 'invalid input');
+  })
+  .get('/:venueId/missing', () => {
+    throw blank(404);
+  })
+  .get('/:venueId/conflict', () => {
+    throw new Problem(409, '/problems/days-taken', 'The days are taken');
+  })
+  .get('/:venueId/crash', () => {
+    throw new Error('boom');
+  });
+
+let readyStatus = 200;
+const operational = Router()
+  .get('/health/live', (_req, res) => res.json({ status: 'ok' }))
+  .get('/health/ready', (_req, res) =>
+    readyStatus === 200
+      ? res.status(200).json({ status: 'ok' })
+      : res.status(503).json({ status: 'error' }),
+  );
 
 beforeAll(async () => {
   const keys = await generateKeyPair('RS256');
@@ -39,6 +63,7 @@ beforeAll(async () => {
     jwt: { issuer, audience, publicKeyPem: await exportSPKI(keys.publicKey) },
     venues: whoami,
     bookings: whoami,
+    operational,
   });
   publicBase = await listen(apps.public);
   internalBase = await listen(apps.internal);
@@ -210,5 +235,154 @@ describe('internal listener', () => {
 
     const generated = await fetch(`${internalBase}/health/live`);
     expect(generated.headers.get('x-correlation-id')).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i);
+  });
+
+  it('trims whitespace on incoming X-Correlation-Id and generates a UUID for whitespace-only values', async () => {
+    const rawRequest = (path: string, headerValue: string) =>
+      new Promise<{ status: number; correlationId: string | undefined }>((resolve, reject) => {
+        const url = new URL(path, internalBase);
+        const req = http.request(
+          { hostname: url.hostname, port: url.port, path: url.pathname, headers: { 'X-Correlation-Id': headerValue } },
+          (res) => {
+            res.resume();
+            res.once('end', () =>
+              resolve({
+                status: res.statusCode ?? 0,
+                correlationId: typeof res.headers['x-correlation-id'] === 'string' ? res.headers['x-correlation-id'] : undefined,
+              }),
+            );
+          },
+        );
+        req.on('error', reject);
+        req.end();
+      });
+
+    const trimmed = await rawRequest('/health/live', '  trimmed-trace-99 \t ');
+    expect(trimmed.status).toBe(200);
+    expect(trimmed.correlationId).toBe('trimmed-trace-99');
+
+    const blankHeader = await rawRequest('/health/live', '   \t  ');
+    expect(blankHeader.status).toBe(200);
+    expect(blankHeader.correlationId).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i);
+  });
+
+  it('normalizes router-root and parameterized sub-router error routes in metrics and 5xx logs', async () => {
+    const headers = { 'x-service-name': 'events' };
+    expect((await fetch(`${internalBase}/venues`, { headers })).status).toBe(200);
+    expect((await fetch(`${internalBase}/bookings`, { headers })).status).toBe(200);
+    expect((await fetch(`${internalBase}/venues/v-1`, { headers })).status).toBe(200);
+    expect((await fetch(`${internalBase}/venues/v-1/bad`, { headers })).status).toBe(400);
+    expect((await fetch(`${internalBase}/venues/v-1/missing`, { headers })).status).toBe(404);
+    expect((await fetch(`${internalBase}/venues/v-1/conflict`, { headers })).status).toBe(409);
+
+    const errorCalls: unknown[][] = [];
+    const childOrig = logger.child.bind(logger);
+    const childSpy = vi.spyOn(logger, 'child').mockImplementation((bindings) => {
+      const child = childOrig(bindings);
+      vi.spyOn(child, 'error').mockImplementation((...args: unknown[]) => {
+        errorCalls.push(args);
+      });
+      return child as never;
+    });
+
+    try {
+      expect((await fetch(`${internalBase}/venues/v-1/crash`, { headers })).status).toBe(500);
+    } finally {
+      childSpy.mockRestore();
+    }
+
+    const scrape = await fetch(`${internalBase}/metrics`);
+    const exposition = await scrape.text();
+
+    // Router roots omit trailing slashes.
+    expect(exposition).toMatch(/http_requests_total\{method="GET",route="\/venues",status_code="200",listener="internal"\} [1-9]\d*/);
+    expect(exposition).toMatch(/http_requests_total\{method="GET",route="\/bookings",status_code="200",listener="internal"\} [1-9]\d*/);
+    expect(exposition).not.toContain('route="/venues/"');
+    expect(exposition).not.toContain('route="/bookings/"');
+
+    // Parameterized routes & sub-router errors preserve /venues prefix and record 4xx / 5xx status_class.
+    expect(exposition).toMatch(/http_requests_total\{method="GET",route="\/venues\/:venueId",status_code="200",listener="internal"\} [1-9]\d*/);
+    expect(exposition).toMatch(/http_request_errors_total\{method="GET",route="\/venues\/:venueId\/bad",status_class="4xx",listener="internal"\} [1-9]\d*/);
+    expect(exposition).toMatch(/http_request_errors_total\{method="GET",route="\/venues\/:venueId\/missing",status_class="4xx",listener="internal"\} [1-9]\d*/);
+    expect(exposition).toMatch(/http_request_errors_total\{method="GET",route="\/venues\/:venueId\/conflict",status_class="4xx",listener="internal"\} [1-9]\d*/);
+    expect(exposition).toMatch(/http_request_errors_total\{method="GET",route="\/venues\/:venueId\/crash",status_class="5xx",listener="internal"\} [1-9]\d*/);
+    expect(exposition).toMatch(/http_request_errors_total\{method="POST",route="\/venues\/managed",status_class="4xx",listener="public"\} [1-9]\d*/);
+
+    // 5xx problem log also carries the full normalized route template.
+    expect(errorCalls).toContainEqual([
+      { errorName: 'Error', method: 'GET', route: '/venues/:venueId/crash' },
+      'HTTP request failed',
+    ]);
+  });
+
+  it('logs 2xx operational probes at debug while keeping 4xx/5xx probe responses at warn/error', async () => {
+    const records: Array<{ level: string; payload: Record<string, unknown>; msg: string; bindings: Record<string, unknown> }> = [];
+    const childOrig = logger.child.bind(logger);
+    const childSpy = vi.spyOn(logger, 'child').mockImplementation((bindings) => {
+      const child = childOrig(bindings);
+      for (const level of ['debug', 'info', 'warn', 'error'] as const) {
+        vi.spyOn(child, level).mockImplementation((payload: unknown, msg?: unknown) => {
+          records.push({
+            level,
+            payload: (payload ?? {}) as Record<string, unknown>,
+            msg: String(msg ?? ''),
+            bindings: child.bindings(),
+          });
+        });
+      }
+      return child as never;
+    });
+
+    try {
+      for (const path of ['/health/live', '/health/ready', '/metrics']) {
+        const res = await fetch(`${internalBase}${path}`, { headers: { 'X-Correlation-Id': 'probe-ok' } });
+        expect(res.status).toBe(200);
+      }
+
+      readyStatus = 503;
+      const failedReady = await fetch(`${internalBase}/health/ready`, { headers: { 'X-Correlation-Id': 'probe-503' } });
+      expect(failedReady.status).toBe(503);
+
+      const notFoundProbe = await fetch(`${publicBase}/metrics`, { headers: { 'X-Correlation-Id': 'probe-404' } });
+      expect(notFoundProbe.status).toBe(404);
+    } finally {
+      readyStatus = 200;
+      childSpy.mockRestore();
+    }
+
+    for (const route of ['/health/live', '/health/ready', '/metrics']) {
+      expect(records).toContainEqual(
+        expect.objectContaining({
+          level: 'debug',
+          msg: 'HTTP request completed',
+          payload: expect.objectContaining({ route, statusCode: '200', listener: 'internal' }),
+          bindings: expect.objectContaining({ correlationId: 'probe-ok', replica: process.env.HOSTNAME ?? 'unknown' }),
+        }),
+      );
+      expect(records).not.toContainEqual(
+        expect.objectContaining({
+          level: 'info',
+          payload: expect.objectContaining({ route, statusCode: '200' }),
+        }),
+      );
+    }
+
+    expect(records).toContainEqual(
+      expect.objectContaining({
+        level: 'error',
+        msg: 'HTTP request completed',
+        payload: expect.objectContaining({ route: '/health/ready', statusCode: '503', listener: 'internal' }),
+        bindings: expect.objectContaining({ correlationId: 'probe-503', replica: process.env.HOSTNAME ?? 'unknown' }),
+      }),
+    );
+
+    expect(records).toContainEqual(
+      expect.objectContaining({
+        level: 'warn',
+        msg: 'HTTP request completed',
+        payload: expect.objectContaining({ route: 'unmatched', statusCode: '404', listener: 'public' }),
+        bindings: expect.objectContaining({ correlationId: 'probe-404', replica: process.env.HOSTNAME ?? 'unknown' }),
+      }),
+    );
   });
 });

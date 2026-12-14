@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { Histogram, Counter, Gauge, Registry } from 'prom-client';
-import type { Request, RequestHandler } from 'express';
+import type { Request, RequestHandler, Response } from 'express';
 import { requestLogger, withRequestLogContext } from './logger.js';
 
 const registry = new Registry();
@@ -44,17 +44,29 @@ export function setRabbitmqConnected(connected: boolean): void {
   rabbitmqConnected.set(connected ? 1 : 0);
 }
 
-function routeLabel(req: Request): string {
+const OPERATIONAL_PROBE_ROUTES = new Set(['/health/live', '/health/ready', '/metrics']);
+
+/** Preserves the mounted sub-router prefix (`req.baseUrl`) so errors unwinding out of sub-routers keep full route templates. */
+export const preserveRouteBaseUrl: RequestHandler = (req, res, next) => {
+  res.locals.routeBaseUrl = req.baseUrl;
+  next();
+};
+
+export function routeLabel(req: Request, res?: Response): string {
   const route = req.route?.path;
   if (route === undefined) return 'unmatched';
-  return `${req.baseUrl}${Array.isArray(route) ? route.join('|') : route}` || '/';
+  const savedBaseUrl = typeof res?.locals.routeBaseUrl === 'string' ? res.locals.routeBaseUrl : '';
+  const baseUrl = req.baseUrl || savedBaseUrl;
+  const routePath = Array.isArray(route) ? route.join('|') : route;
+  const combined = `${baseUrl}${routePath}` || '/';
+  return combined.length > 1 ? combined.replace(/\/+$/, '') || '/' : combined;
 }
 
 export function requestMetrics(listener: 'public' | 'internal'): RequestHandler {
   return (req, res, next) => {
     const started = process.hrtime.bigint();
     res.once('finish', () => {
-      const route = routeLabel(req);
+      const route = routeLabel(req, res);
       const statusCode = String(res.statusCode);
       const durationSeconds = Number(process.hrtime.bigint() - started) / 1e9;
       requestCount.labels(req.method, route, statusCode, listener).inc();
@@ -63,7 +75,14 @@ export function requestMetrics(listener: 'public' | 'internal'): RequestHandler 
       }
       requestDuration.labels(req.method, route, statusCode).observe(durationSeconds);
       const requestLog = requestLogger();
-      const log = res.statusCode >= 500 ? requestLog.error : res.statusCode >= 400 ? requestLog.warn : requestLog.info;
+      const log =
+        res.statusCode >= 500
+          ? requestLog.error
+          : res.statusCode >= 400
+            ? requestLog.warn
+            : res.statusCode >= 200 && res.statusCode < 300 && OPERATIONAL_PROBE_ROUTES.has(route)
+              ? requestLog.debug
+              : requestLog.info;
       log.call(requestLog, { method: req.method, route, statusCode, listener, durationSeconds }, 'HTTP request completed');
     });
     next();
@@ -71,8 +90,8 @@ export function requestMetrics(listener: 'public' | 'internal'): RequestHandler 
 }
 
 export const correlationIdMiddleware: RequestHandler = (req, res, next) => {
-  const incoming = req.get('X-Correlation-Id');
-  const correlationId = incoming?.trim() ? incoming : randomUUID();
+  const incoming = req.get('X-Correlation-Id')?.trim();
+  const correlationId = incoming && incoming.length > 0 ? incoming : randomUUID();
   res.setHeader('X-Correlation-Id', correlationId);
   withRequestLogContext(correlationId, next);
 };

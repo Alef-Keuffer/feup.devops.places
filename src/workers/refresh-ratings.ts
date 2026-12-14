@@ -1,6 +1,8 @@
 import type pg from 'pg';
+import type { Logger } from 'pino';
 import { z } from 'zod';
 import { withTransaction } from '../db/pool.js';
+import { logger as serviceLogger } from '../logger.js';
 
 const DEFAULT_TIMEOUT_MS = 3_000;
 const DEFAULT_INTERVAL_MS = 300_000;
@@ -18,12 +20,30 @@ export interface RatingsLogger {
   warn(msg: string, context?: Record<string, unknown>): void;
 }
 
-// shortcut: console until Pino lands in Track E, replace then.
-const defaultLogger: RatingsLogger = {
-  warn(msg, context) {
-    console.warn(JSON.stringify({ level: 'warn', msg, ...context }));
-  },
-};
+/** Strips credentials from a Reviews URL so userinfo is never written to logs (I4). */
+export function sanitizeReviewsUrl(url: string): string {
+  try {
+    const parsed = new URL(url);
+    parsed.username = '';
+    parsed.password = '';
+    return parsed.toString();
+  } catch {
+    return '<invalid-reviews-url>';
+  }
+}
+
+/** Adapts a Pino logger to the `RatingsLogger` interface used by the Ratings refresh worker. */
+export function createPinoRatingsLogger(pinoLogger?: Pick<Logger, 'warn'>): RatingsLogger {
+  return {
+    warn(msg, context) {
+      const target = pinoLogger ?? serviceLogger;
+      if (context) target.warn(context, msg);
+      else target.warn(msg);
+    },
+  };
+}
+
+const defaultLogger: RatingsLogger = createPinoRatingsLogger();
 
 export interface RefreshRatingsOptions {
   timeoutMs?: number;
@@ -54,6 +74,7 @@ export async function refreshRatingsOnce(
   const logger = options?.logger ?? defaultLogger;
   const timeoutMs = options?.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const url = `${reviewsUrl.replace(/\/$/, '')}/api/v1/ratings/venues`;
+  const safeUrl = sanitizeReviewsUrl(url);
 
   let res: Response;
   try {
@@ -62,16 +83,18 @@ export async function refreshRatingsOnce(
       signal: AbortSignal.timeout(timeoutMs),
     });
   } catch (error) {
+    const rawError = error instanceof Error ? error.message : String(error);
+    const safeError = rawError.replaceAll(url, safeUrl).replaceAll(reviewsUrl, sanitizeReviewsUrl(reviewsUrl));
     logger.warn('Failed to fetch Venue Ratings from Reviews', {
-      url,
-      error: error instanceof Error ? error.message : String(error),
+      url: safeUrl,
+      error: safeError,
     });
     return false;
   }
 
   if (!res.ok) {
     logger.warn('Reviews returned non-OK status for Venue Ratings', {
-      url,
+      url: safeUrl,
       status: res.status,
     });
     return false;
@@ -82,7 +105,7 @@ export async function refreshRatingsOnce(
     rawBody = await res.json();
   } catch (error) {
     logger.warn('Failed to parse Venue Ratings JSON from Reviews', {
-      url,
+      url: safeUrl,
       error: error instanceof Error ? error.message : String(error),
     });
     return false;
@@ -91,7 +114,7 @@ export async function refreshRatingsOnce(
   const parsed = VenueRatingsResponseSchema.safeParse(rawBody);
   if (!parsed.success) {
     logger.warn('Reviews Venue Ratings payload failed validation', {
-      url,
+      url: safeUrl,
       issues: parsed.error.issues,
     });
     return false;
@@ -105,7 +128,7 @@ export async function refreshRatingsOnce(
 
   if (responseDate === undefined) {
     logger.warn('Reviews response missing valid HTTP Date header; skipping Venue Rating clearing', {
-      url,
+      url: safeUrl,
       dateHeader,
     });
   }
