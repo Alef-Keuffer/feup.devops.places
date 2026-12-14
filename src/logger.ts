@@ -47,18 +47,52 @@ export function createLogger(lokiUrl?: string, destination?: DestinationStream):
   return Object.assign(pino(options, transport), { close: () => transport.end() });
 }
 
-export let logger: ServiceLogger = createLogger();
+let activeLogger: ServiceLogger = createLogger();
+
+/**
+ * Shared service logger proxy that always delegates to the active Pino instance.
+ * Using a stable `const` proxy instead of a reassigned `export let` ensures OpenTelemetry's
+ * ESM loader hook (`import-in-the-middle`, which snapshots module exports) never pins callers
+ * to the pre-`configureLogger()` stdout-only instance.
+ */
+export const logger: ServiceLogger = new Proxy({} as ServiceLogger, {
+  get(_target, prop) {
+    const value = Reflect.get(activeLogger, prop, activeLogger);
+    return typeof value === 'function' ? value.bind(activeLogger) : value;
+  },
+  set(_target, prop, value) {
+    return Reflect.set(activeLogger, prop, value, activeLogger);
+  },
+  defineProperty(_target, prop, descriptor) {
+    return Reflect.defineProperty(activeLogger, prop, descriptor);
+  },
+  deleteProperty(_target, prop) {
+    return Reflect.deleteProperty(activeLogger, prop);
+  },
+  getOwnPropertyDescriptor(_target, prop) {
+    return Reflect.getOwnPropertyDescriptor(activeLogger, prop);
+  },
+  has(_target, prop) {
+    return Reflect.has(activeLogger, prop);
+  },
+  ownKeys() {
+    return Reflect.ownKeys(activeLogger);
+  },
+  getPrototypeOf() {
+    return Reflect.getPrototypeOf(activeLogger);
+  },
+});
 
 /** Reconfigures the shared service logger from validated config (closing the previous instance). */
 export function configureLogger(lokiUrl?: string): ServiceLogger {
-  const previous = logger;
-  logger = createLogger(lokiUrl);
+  const previous = activeLogger;
+  activeLogger = createLogger(lokiUrl);
   previous.close();
-  return logger;
+  return activeLogger;
 }
 
 export function withRequestLogContext<T>(correlationId: string, callback: () => T): T {
-  return requestLogs.run({ correlationId, logger: logger.child({ correlationId }) }, callback);
+  return requestLogs.run({ correlationId, logger: activeLogger.child({ correlationId }) }, callback);
 }
 
 export function requestLogger(): Logger {
