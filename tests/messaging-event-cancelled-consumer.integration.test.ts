@@ -30,6 +30,10 @@ class FakeChannel extends EventEmitter {
     return { exchange };
   }
 
+  async checkExchange() {
+    return {};
+  }
+
   async assertQueue(queue?: string) {
     return { queue: queue ?? '', messageCount: 0, consumerCount: 0 };
   }

@@ -37,7 +37,7 @@ These standards apply to all implementation code, migrations, tests, and infrast
 ## Messaging, resilience, and observability (`ADR-0002`, `ADR-0009`, `ADR-0012`)
 
 - In outgoing RabbitMQ envelopes, omit absent optional fields (`reason`, `replacesBookingId`) instead of emitting `null` or `undefined`.
-- In incoming `EventCancelled` validation, accept and ignore unknown extra fields (`reason`, `reservationId`) per the Robustness principle, and NACK malformed payloads without requeue (`nack(msg, false, false)`) to `places.event-cancelled.dlq`.
+- In incoming `EventCancelled` validation, accept and ignore unknown extra fields (`reason`, `reservationId`) per the Robustness principle, and NACK malformed payloads without requeue (`nack(msg, false, false)`) to `g5.event-cancelled.dlq`.
 - Propagate `X-Correlation-Id` across HTTP responses, structured Pino logs, `outbox` rows, and AMQP message headers (`x-correlation-id`).
 - Keep `/health/ready` returning `200` (`rabbitmq: "degraded"`) when PostgreSQL is reachable and RabbitMQ is down so R1 outbox buffering stays available.
 
