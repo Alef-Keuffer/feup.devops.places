@@ -77,19 +77,22 @@ services:
   # G2 owns the `events` exchange, and Places only checks it passively (ADR-0009, issue #115).
   # Locally, this one-shot job creates it, as G2 does in production. A boot-time
   # `load_definitions` would stop RabbitMQ from creating RABBITMQ_USER, so it is not used.
+  # The retry loop covers the management API, which can answer after the AMQP ping passes.
   rabbitmq-init:
     image: rabbitmq:4-management-alpine
-    restart: on-failure
+    environment:
+      RABBITMQ_USER: ${RABBITMQ_USER}
+      RABBITMQ_PASSWORD: ${RABBITMQ_PASSWORD}
     entrypoint:
-      - rabbitmqadmin
-      - --host=rabbitmq
-      - --username=${RABBITMQ_USER}
-      - --password=${RABBITMQ_PASSWORD}
-      - declare
-      - exchange
-      - --name=events
-      - --type=topic
-      - --durable=true
+      - sh
+      - -c
+      - >-
+        for i in $$(seq 30); do
+        rabbitmqadmin --host=rabbitmq --username="$$RABBITMQ_USER" --password="$$RABBITMQ_PASSWORD"
+        declare exchange --name=events --type=topic --durable=true && exit 0;
+        sleep 2;
+        done;
+        exit 1
     depends_on:
       rabbitmq:
         condition: service_healthy
