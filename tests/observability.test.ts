@@ -276,4 +276,17 @@ describe('observability logging', () => {
       replica: process.env.HOSTNAME ?? 'unknown',
     });
   });
+
+  it('delegates through a captured logger reference after configureLogger() (OTel ESM hook safety)', () => {
+    const captured = logger;
+    const configured = configureLogger();
+    try {
+      const infoSpy = vi.spyOn(configured, 'info').mockImplementation(() => {});
+      captured.info({ seq: '1' }, 'Published outbox message');
+      expect(infoSpy).toHaveBeenCalledOnce();
+      expect(infoSpy).toHaveBeenCalledWith({ seq: '1' }, 'Published outbox message');
+    } finally {
+      configureLogger();
+    }
+  });
 });
