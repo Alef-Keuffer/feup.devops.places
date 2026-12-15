@@ -144,7 +144,7 @@ Requirements: FR-16 to FR-24.
 *Scenario: the Event is cancelled.*
 
 | **Given** an Event with a Booking
-| **When** *Event cancelled* for that Event arrives on the Log topic
+| **When** *Event cancelled* for that Event arrives on G2's exchange `events`
 | **Then** Places cancels the Booking and publishes *Booking cancelled*
 
 *Scenario: nothing left to cancel.*
@@ -348,8 +348,8 @@ Each requirement is a "shall" statement for which a tester can devise a test [@w
 |-------|------------------------------------------------------------------------------|
 | FR-25 | Places shall let Events cancel a Booking by its id, with an optional reason, and shall answer only once the Booking is cancelled. |
 | FR-38 | Places shall let Events read an Event's Booking by the Event's id, and answer with no Booking when the Event has none. |
-| FR-26 | When *Event cancelled* arrives on the Log topic, Places shall cancel that Event's Booking if it has one, and otherwise do nothing. |
-| FR-27 | Places shall ignore *Event scheduled* and every other message on the Log topic. |
+| FR-26 | When *Event cancelled* arrives on G2's exchange `events`, Places shall cancel that Event's Booking if it has one, and otherwise do nothing. |
+| FR-27 | Places shall ignore *Event scheduled* and every other message on G2's exchange `events`. |
 | FR-28 | Places shall let a Venue's Venue Manager list the Venue's Bookings. |
 | FR-29 | Places shall let a Venue's Venue Manager cancel a Booking at that Venue, with an optional reason. |
 | FR-30 | Places shall refuse to cancel a Booking that has ended. |
