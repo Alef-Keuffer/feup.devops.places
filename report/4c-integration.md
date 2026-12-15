@@ -52,7 +52,7 @@ We rejected running only on Group 4's integrated Compose for G1 and G2, because 
 
 : The three stacks Places runs on, the rubric items each demonstrates, and the corresponding `scripts/demo.sh` steps (matching `scripts/demo.sh plan`). \label{tab:stacks}
 
-`scripts/demo.sh` encodes Table \ref{tab:stacks} in one step table, prints the runbook in the rubric's demo order via `scripts/demo.sh plan`, and refuses to run any step whose target stack is unreachable. A daily rehearsal of `scripts/demo.sh rehearse prod` verifies that peer deployments have not drifted before the final demo.
+`scripts/demo.sh` encodes Table \ref{tab:stacks} in one step table, prints the runbook in the rubric's demo order via `scripts/demo.sh plan`, and refuses to run any step whose target stack is unreachable; `docs/demo-runbook.md` holds the pre-demo checklist, timings, speakers and Q&A map. The `Production Demo Smoke` workflow (`.github/workflows/demo-smoke.yml`) runs `scripts/demo.sh rehearse prod` daily at `08:00 UTC` through `2026-12-21` (and on `workflow_dispatch`) to verify that peer deployments have not drifted before the final demo.
 
 ### Production topology, two hosts, and IP allowlist
 
