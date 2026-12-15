@@ -1,0 +1,70 @@
+# Daily production rehearsal until 2026-12-21 (record decision 5,
+# docs/grilling/2026-12-15-integration-and-demo.md; ADR-0013).
+# Runs only the `prod` stack's rehearse-safe steps (`scripts/demo.sh rehearse prod`) so a peer
+# deployment that breaks the scenario shows up before the demo.
+#
+# Required GitHub repository secrets (passwords must be secrets, never plain variables):
+#   DEMO_VENUE_MANAGER_PASSWORD  password for the G4 Venue Manager demo account
+#   DEMO_PROMOTER_PASSWORD       password for the G4 Promoter demo account
+#   DEMO_VENUE_MANAGER_EMAIL     email for the G4 Venue Manager demo account (variable or secret)
+#   DEMO_PROMOTER_EMAIL          email for the G4 Promoter demo account (variable or secret)
+# Optional GitHub repository variables:
+#   DEMO_PROD_URL                overrides demo.sh's default G4 AWS Gateway URL when set
+#   DEMO_RATED_VENUE_ID          optional Venue id whose cached G1 Rating `scenario` must verify
+#   DEMO_EVENT_TIMEOUT           optional seconds to wait for async events (demo.sh defaults to 10)
+#
+# Delete this workflow after 2026-12-21; the date guard skips scheduled runs after that date.
+name: Production Demo Smoke
+
+on:
+  schedule:
+    # Daily at 08:00 UTC through 2026-12-21.
+    - cron: '0 8 * * *'
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  rehearse-prod:
+    name: Rehearse production demo (prod)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Check rehearsal window (through 2026-12-21)
+        id: window
+        run: |
+          today=$(date -u +%Y-%m-%d)
+          if [ "${GITHUB_EVENT_NAME:-}" = "schedule" ] && [[ "$today" > "2026-12-21" ]]; then
+            echo "::notice::Daily production rehearsal window ended on 2026-12-21 (today is $today); skipping scheduled run. Delete .github/workflows/demo-smoke.yml after the demo."
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/checkout@v7
+        if: steps.window.outputs.run == 'true'
+
+      - uses: actions/setup-node@v7
+        if: steps.window.outputs.run == 'true'
+        with:
+          node-version: '24'
+
+      - name: Rehearse production stack (demo.sh rehearse prod)
+        if: steps.window.outputs.run == 'true'
+        env:
+          DEMO_PROD_URL: ${{ vars.DEMO_PROD_URL }}
+          DEMO_RATED_VENUE_ID: ${{ vars.DEMO_RATED_VENUE_ID }}
+          DEMO_EVENT_TIMEOUT: ${{ vars.DEMO_EVENT_TIMEOUT }}
+          DEMO_VENUE_MANAGER_EMAIL: ${{ vars.DEMO_VENUE_MANAGER_EMAIL || secrets.DEMO_VENUE_MANAGER_EMAIL }}
+          DEMO_VENUE_MANAGER_PASSWORD: ${{ secrets.DEMO_VENUE_MANAGER_PASSWORD }}
+          DEMO_PROMOTER_EMAIL: ${{ vars.DEMO_PROMOTER_EMAIL || secrets.DEMO_PROMOTER_EMAIL }}
+          DEMO_PROMOTER_PASSWORD: ${{ secrets.DEMO_PROMOTER_PASSWORD }}
+        run: |
+          # demo.sh treats an empty DEMO_PROD_URL as "stack down"; unset it when the repo variable is unset so demo.sh uses its default.
+          [ -n "${DEMO_PROD_URL:-}" ] || unset DEMO_PROD_URL
+          scripts/demo.sh rehearse prod
