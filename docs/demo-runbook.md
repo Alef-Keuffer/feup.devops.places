@@ -99,7 +99,7 @@ Budget from `docs/project-grading-rubric.md`: **5:00 Scenario** (`00:00–05:00`
 
 ## Q&A ownership map
 
-| System area | Rubric items | Primary owner | Backup / co-presenter |
+| System area | Rubric items | Primary speaker | Backup / co-presenter |
 |---|---|---|---|
 | Architecture, domain model & service boundaries (`GLOSSARY.md`, ADRs) | A1, A2 | Alef Keuffer | Daniella De Leon |
 | Venues CRUD, lifecycle (`Listed`/`Unlisted`, `deleteVenue`), search & availability | I1, I2, A2 | Daniella De Leon | Al Mahmud Sarker *(team to confirm)* |
