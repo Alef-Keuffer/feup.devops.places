@@ -15,7 +15,7 @@ By 2026-12-15 every peer group had deployed:
 - **G3 Tickets and Billing** run on EC2 at `https://ticketing.13-53-98-231.sslip.io` and `https://billing.13-53-98-231.sslip.io` (group3 PRs #80, #87).
 - **G4's AWS Gateway** routes to all three (group4 `dcn_architecture/cdk.json`, PR #51). It still points `g5Url` at the placeholder `https://g5.example.com`.
 
-G2 is waiting on a Places URL (G2 issue #68), as is G4's `g5Url`. G2 calls `GET /venues`, `GET /venues/{id}`, `POST /bookings`, `GET /bookings` and `DELETE /bookings/{id}` (G2 `services/event-service/src/adapters/clients/places-client.ts`). G3 Ticketing calls `GET /venues/{placeId}` with `X-Service-Name: tickets` (group3 `services/apps/ticketing/src/events/upstream.client.ts`). All of these go to our internal listener, `:3001` behind Nginx `:8081`. Separately, group4 merged `compose.integration.yaml`, which builds every group's service, Places included, from its own repository at a pinned commit (group4 PR #52, `integration/g5.yaml`). No organisation-level shared deployment repository exists.
+G2 is waiting on a Places URL (G2 issue #68), as is G4's `g5Url`. G2 calls `GET /venues`, `GET /venues/{id}`, `POST /bookings`, `GET /bookings` and `DELETE /bookings/{id}` (G2 `services/event-service/src/adapters/clients/places-client.ts`). G3 Ticketing calls `GET /venues/{placeId}` with `X-Service-Name: tickets` (group3 `services/apps/ticketing/src/events/upstream.client.ts`). All of these go to our internal listener, `:3001` behind Nginx `:8081`. Separately, group4 merged `compose.integration.yaml`, which builds every group's service, Places included, from its own repository at a pinned commit (group4 PR #52, [integration/g5.yaml](https://github.com/FEUP-DevOps-26-27/group4/blob/main/integration/g5.yaml)). No organisation-level shared deployment repository exists.
 
 ## Decision
 
@@ -32,7 +32,7 @@ Places runs on three stacks. Each one is a file, and `scripts/demo.sh` names the
    - I5 has to be shown from a fresh clone.
    - R1 and R2 stop and kill containers, which we can do only on a machine we hold in the demo.
    - O1 and O2 dashboards live here.
-3. **Integrated: G4's `compose.integration.yaml`.** It is G3's "one shared configuration". We contribute to it rather than write a second combined Compose: a PR to group4 `integration/g5.yaml` bumps the pinned commit and sets `REVIEWS_URL`. In the demo, we start it and show `docker compose ps`.
+3. **Integrated: G4's `compose.integration.yaml`.** It is G3's "one shared configuration". We contribute to it rather than write a second combined Compose: a PR to group4 [integration/g5.yaml](https://github.com/FEUP-DevOps-26-27/group4/blob/main/integration/g5.yaml) bumps the pinned commit and sets `REVIEWS_URL`. In the demo, we start it and show `docker compose ps`.
 
 The end-to-end scenario is the Venue Manager cancelling a Booking, which reaches G2 and G3 through `BookingCancelled`. G2 then publishes `EventCancelled` back, and Places handles it as an idempotent no-op. This is the same flow as G2's `scripts/demo.sh cancel-booking`, so both groups demo one flow. The record `docs/grilling/2026-12-15-integration-and-demo.md` lists the steps.
 
