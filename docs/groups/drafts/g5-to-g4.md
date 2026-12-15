@@ -18,7 +18,7 @@ Declining breaks nothing for publishers. While no queue is bound to `system.logs
 
 Could you tell us why you picked G5? Our report calls G2's exchange `events` the "Log topic", a name from the course's first diagram, and Places "reads from the Log topic". If that's where it came from: the term means G2's Event messages, not logs.
 
-### 2. A PR to `integration/g5.yaml`
+### 2. A PR to [integration/g5.yaml](https://github.com/FEUP-DevOps-26-27/group4/blob/main/integration/g5.yaml)
 
 We'll open a PR that:
 - bumps the pinned commit of `feup.devops.places` to our Delivery 2 tag;
@@ -26,7 +26,7 @@ We'll open a PR that:
 
 ### 3. Your README links our OpenAPI under the wrong repository
 
-It points at `FEUP-DevOps-26-27/places/blob/main/openapi.yaml`. The repository is `FEUP-DevOps-26-27/feup.devops.places`, so the file is `https://github.com/FEUP-DevOps-26-27/feup.devops.places/blob/main/openapi.yaml`.
+It points at `https://github.com/FEUP-DevOps-26-27/places/blob/main/openapi.yaml`. The repository is `FEUP-DevOps-26-27/feup.devops.places`, so the file is `https://github.com/FEUP-DevOps-26-27/feup.devops.places/blob/main/openapi.yaml`.
 
 ### 4. `g5Url`
 
