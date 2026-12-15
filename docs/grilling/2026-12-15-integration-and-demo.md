@@ -75,7 +75,7 @@ Decisions recorded as ADRs:
     - The report PDF, as today.
     - `places-code.zip`: `git archive` of the tag without `report/`, `docs/` and `.agents/`.
     - `places-openapi.zip`, holding `openapi.yaml`.
-13. **A new report chapter, `report/6-integration-and-deployment.md`.** It holds:
+13. **A new report chapter, "Integration", in `report/4c-integration.md`.** It follows chapter 4 in `report/pandoc.yaml` and mirrors the rubric's "Integration" heading, one section per item. Deployment gets no chapter of its own, because no rubric item grades it; the stacks are a section of this one. The file is `4c` because #112 already takes `6-`, `7-` and `8-`. It holds:
     - the scenario of decision 7, as numbered calls and events;
     - G2: the Gateway and the production token;
     - G3: G4's shared Compose;
@@ -88,7 +88,7 @@ Decisions recorded as ADRs:
     - Nothing to G1.
 
     The URLs follow in short messages once production is up.
-15. **Tickets are `ready-for-agent` and all assigned to Alef Keuffer.** The user declined to split them across members. Risk: I8 requires every member to have commits, and Sergio has none while Al Mahmud has one. This record leaves that risk with the user.
+15. **Tickets are `ready-for-agent` and all assigned to Alef Keuffer, except creating the AWS account and handing the agent its credentials, which is `ready-for-human`** (it needs a card, phone verification and MFA; an agent provisions the instance with the AWS CLI). The user declined to split them across members. Risk: I8 requires every member to have commits, and Sergio has none while Al Mahmud has one. This record leaves that risk with the user.
 
 ## For the report
 
@@ -98,7 +98,7 @@ Edits to apply in the Delivery 2 report:
   - `report/pandoc.yaml`: the date reads Delivery 2 and its date. Page 1 keeps group, members and problem (`docs/delivery-2-assignment.md`).
   - `report/0-revision-history.md` gains a `delivery-2` row.
 - **Messaging and collaborations (chapter 4b, A1):** replace `fig:collaborations` and `tab:flows` with the labelled diagram of decision 10. The diagram names G2's exchange `events` rather than "Log topic".
-- **New chapter `report/6-integration-and-deployment.md` (G1, G2, G3):** decisions 1 to 3, 6 and 7, citing ADR-0013.
+- **New chapter "Integration", `report/4c-integration.md` (G1, G2, G3):** decisions 1 to 3, 6 and 7, citing ADR-0013.
 - **Identity and access (A5):**
   - the production internal host and its allowlist (ADR-0011, decision 4);
   - the shared-key and forwarded-JWT alternatives;
@@ -109,7 +109,7 @@ Edits to apply in the Delivery 2 report:
 
 ## Implementation (for the tickets)
 
-All `ready-for-agent`, all assigned to Alef Keuffer.
+All `ready-for-agent` except the AWS account (decision 15), all assigned to Alef Keuffer.
 
 - **Production deploy.**
   - Files: `docker-compose.prod.yml`, the `Caddyfile` (public host to Nginx `:8080`, internal host to `:8081` with the allowlist and `403`), `scripts/deploy.sh`, and the new variables in `.env.example` (production broker URL, issuer, JWKS, `REVIEWS_URL`, hostnames).
