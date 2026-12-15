@@ -30,15 +30,23 @@ The roles are `client`, `promoter`, `venue-manager` and `admin`. Places checks t
 
 An `admin` has no extra rights in Places. The ownership check on Venue operations runs in the transaction that locks the Venue's row (`lockOwnVenue`, `src/venues/routes.ts`), so the check and the change see the same Venue. Places reads roles from the token, so revoking a role in G4 takes effect when the token expires [@richardson2019, sec. 11.1.2]^["there’s no practical way to revoke an individual JWT that has fallen into the hands of a malicious third party. The solution is to issue JWTs with short expiration times, because that limits what a malicious party could do." (p. 357)].
 
-## Two listeners
+## Two listeners and production internal host
 
-The public listener (`:3000`) serves only `/venues*`, accepts only Bearer tokens and answers `401` to any request with `X-Service-Name`. The internal listener (`:3001`) also serves `/bookings*`, `/metrics` and `/health/*`, and accepts `X-Service-Name` as the identity of Events and Tickets, because Events and Tickets send nothing else. Nginx exposes them as `:8080` and `:8081`, and only `:8080` is meant for the Gateway.
+The public listener (`:3000`) serves only `/venues*`, accepts only Bearer tokens and answers `401` to any request with `X-Service-Name`. The internal listener (`:3001`) also serves `/bookings*`, `/metrics` and `/health/*`, and accepts `X-Service-Name` as the identity of Events and Tickets, because Events and Tickets send nothing else. Nginx exposes them as `:8080` and `:8081`, and only `:8080` is meant for the Gateway. On the local and integrated Compose stacks, the internal listener stays on the private network (ADR-0011, decision 3).
+
+In production (`docker-compose.prod.yml` and `Caddyfile`, ADR-0011 decision 4 and ADR-0013), G2 Events (`51.21.190.127`) and G3 Ticketing (`13.53.98.231`) run on separate EC2 instances and cannot reach a private Compose network, yet their production services call our internal listener (`POST /bookings`, `GET /bookings`, `DELETE /bookings/{bookingId}`, and `GET /venues*` for G2; `GET /venues/{venueId}` for G3). Caddy therefore terminates TLS with Let's Encrypt certificates for two `sslip.io` hosts and is the only container bound to host ports `80` and `443` (IPv4 `0.0.0.0` only, so Docker's userland proxy preserves the caller's IPv4 address):
+
+- **`PUBLIC_HOST`** (<https://places.16-170-80-134.sslip.io>): proxies to `nginx:8080` (the public listener) and serves as G4's `g5Url`.
+- **`INTERNAL_HOST`** (<https://places-internal.16-170-80-134.sslip.io>): proxies to `nginx:8081` (the internal listener) behind an IP allowlist. In `Caddyfile`, the matcher `@outsider not remote_ip 51.21.190.127 13.53.98.231` triggers `respond @outsider 403`, refusing every other source before `reverse_proxy nginx:8081`.
+
+Places' application code is unchanged: it still trusts `X-Service-Name` on `:3001`, while Caddy's TLS keeps those calls private in transit and the `remote_ip` allowlist restricts who can reach the internal listener (ADR-0011, decision 4).
 
 ## Alternatives considered
 
 - **Trust the Gateway's headers and take no roles** (delivery 1, ADR-0008). Rejected: a request that bypasses the Gateway can claim any identity, and Places could not return `403` for a role.
 - **Validate only at the Gateway.** Rejected for the same bypass.
-- **A shared key header for Events and Tickets.** Rejected for now: Events and Tickets send only `X-Service-Name`, so it would break them. Confining that header to the internal listener removes the public spoof without changing their side. A key or mutual TLS is the upgrade if the internal listener is ever reachable from outside the platform's network.
+- **A shared key per caller (`X-Service-Key` checked against secrets in environment variables)** (ADR-0011, decision 4). Stronger than an IP allowlist, because it authenticates the caller rather than its network address. Rejected for Delivery 2: Events and Tickets send only `X-Service-Name`, so requiring a shared key would need a code change in Places and changes in both G2 and G3 days before the deadline. Confining `X-Service-Name` to the internal listener (behind Caddy's IP allowlist in production) avoids breaking peers now, and a per-caller shared key or mutual TLS remains the upgrade if the allowlist's risks materialise.
+- **G2 forwarding the Promoter's JWT on `/bookings*`** (as G2 does towards Tickets; ADR-0011, decision 4). Rejected: validating a user token on `/bookings*` would replace the service rule ("`events` may call `/bookings*`") with per-user rules on Bookings, reopening ADR-0011 decision 2, and G3 Ticketing has no user token when it calls `GET /venues/{venueId}`.
 - **Ownership only, no role.** Rejected: A5 and I3 need roles, and Places could not return a `403` for one.
 
 ## Threats and mitigations
@@ -48,7 +56,10 @@ The public listener (`:3000`) serves only `/venues*`, accepts only Bearer tokens
 | Forged or altered token | Signature checked against G4's key, RS256 only, so `alg: none` and HS256 are refused (`src/auth/index.ts`) | None known |
 | Expired token, or another audience or issuer | `exp`, `iss`, `aud` checked; `401` | A stolen token can be replayed until `exp` |
 | Gateway bypass with forged `X-User-Id` or `X-User-Roles` | The headers are never read | None |
-| A caller of the public port claiming to be Events | `X-Service-Name` answers `401` on `:3000`; `/bookings*` answers `404` there (`src/app.ts`) | The internal listener is exposed, see below |
+| A caller of the public port claiming to be Events | `X-Service-Name` answers `401` on `:3000`; `/bookings*` answers `404` there (`src/app.ts`) | None on the public host; internal host relies on Caddy's allowlist (below) |
+| A peer's IP changing (e.g. EC2 stop/start without an Elastic IP) | Update `Caddyfile` and redeploy; we asked G2 and G3 whether `51.21.190.127` and `13.53.98.231` are Elastic IPs (ADR-0011) | Peer calls receive `403` until the allowlist is updated; upgrade is `X-Service-Key` |
+| Co-tenants on G2's or G3's host | Caddy's `remote_ip` allowlist admits only `51.21.190.127` and `13.53.98.231`, with TLS in transit (ADR-0011) | Any process on G2's or G3's host can call the internal listener as `events` or `tickets`; upgrade is `X-Service-Key` |
+| A deploy that skips the `Caddyfile` | `docker-compose.prod.yml` resets PostgreSQL and Nginx host ports (`!reset []`), mounts `./Caddyfile:/etc/caddy/Caddyfile:ro`, and `scripts/deploy.sh` deploys with both Compose files (ADR-0011, ADR-0013) | The allowlist lives in Caddy rather than Places, so bypassing `docker-compose.prod.yml` or `Caddyfile` would expose `:8081`; verify an outsider gets `403` after deploy |
 | A Venue Manager changing another's Venue | Role and `sub` checked under a row lock; `403` | None known |
 | A user without the role submitting Venues | `requireRole('venue-manager')`; `403` | None |
 | A secret in the repository | Secrets only from the environment; `.env` is ignored; `.env.example` holds placeholders; a gitleaks scan of the whole history found nothing | None known |
@@ -58,7 +69,7 @@ The public listener (`:3000`) serves only `/venues*`, accepts only Bearer tokens
 
 : Threats and mitigations. \label{tab:threats}
 
-The internal listener is exposed in our Compose file. `docker-compose.yml` publishes Nginx's `:8081` on every interface of the host, so anyone who can reach the host can send `X-Service-Name: events` and call `POST /bookings`. ADR-0011 says the internal listener is not public, and that holds only if the deployment keeps `:8081` on a private network, which the repository does not enforce. The same file publishes PostgreSQL (`:5432`), the RabbitMQ management port (`:15672`) and Grafana, which admits anonymous Viewers. These are local conveniences with placeholder passwords and must not be reachable in a shared deployment.
+In local development (`docker-compose.yml`), Nginx binds `:8081` alongside PostgreSQL (`:5432`), RabbitMQ's management port (`:15672`) and Grafana (which admits anonymous Viewers) on the host for convenience with placeholder passwords. In production (`docker-compose.prod.yml`), the `local-only` profile omits the local broker and observability stack, PostgreSQL and Nginx reset their host port mappings, and Caddy is the sole internet-facing container, enforcing TLS and the `remote_ip` allowlist in `Caddyfile` (ADR-0011 decision 4, ADR-0013).
 
 ## Demo: 401, 403 and success
 
