@@ -697,6 +697,10 @@ case ${1:-plan} in
     ;;
   rehearse)
     stack_filter=${2:-}
+    case $stack_filter in
+      '' | local | prod | integrated) ;;
+      *) die "unknown stack '$stack_filter'" ;;
+    esac
     for name in $(rows | awk -v st="$stack_filter" '$4 == "yes" && (st == "" || $2 == st) { print $1 }'); do
       run_step "$name"
     done

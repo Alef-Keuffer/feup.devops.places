@@ -411,6 +411,12 @@ describe('demo.sh rehearse', () => {
     expect(code).toBe(0);
     expect([...stdout.matchAll(/^RUN (\S+)/gm)].map((m) => m[1])).toEqual(['scenario']);
   });
+
+  it('rejects an unknown stack name passed to rehearse', async () => {
+    const { code, stderr } = await demo(['rehearse', 'bogus']);
+    expect(code).not.toBe(0);
+    expect(stderr).toContain("unknown stack 'bogus'");
+  });
 });
 
 // ---- Architecture walkthrough and integrated deployment (#132) ----
