@@ -35,9 +35,9 @@ INTEGRATED_URL=${DEMO_INTEGRATED_URL:-}
 STEPS='
 scenario        prod        G1,G2     no    pending: end-to-end scenario through the AWS Gateway
 health          local       -         yes   GET internal /health/live answers 200 {"status":"ok"}
-ops             local       I1,A2     no    submitVenue, getVenue, requestBooking (commands and queries)
+ops             local       I1,A2     no    submitVenue, getVenue, requestBooking, checkAvailability
 compose         local       I5        no    on a fresh clone: docker compose down, up; a Venue made before is kept
-openapi         local       I2        yes   searchVenues 200 and getVenue 404, statuses checked in openapi.yaml
+openapi         local       I2        yes   searchVenues and getVenue of no Venue; each answered status is in openapi.yaml
 security        local       I3        no    POST /venues: no token 401, wrong role 403, venue-manager 201
 event           local       I6,A4     no    publish EventCancelled; the Places consumer removes the Booking
 r1              local       R1        no    pending: cause the failure behind the first resilience pattern
@@ -76,6 +76,7 @@ require_stack() {
 
 # expect METHOD URL STATUS BODY [CURL_ARGS...]: fails loudly unless the response has STATUS and its body
 # contains BODY. Leaves the body in $RESPONSE.
+# Tokens and the broker password go on curl's command line: fine on the presenter's own machine.
 expect() {
   local method=$1 url=$2 status=$3 body=$4 out actual_status actual_body
   shift 4
@@ -92,6 +93,7 @@ expect() {
     exit 1
   fi
   RESPONSE=$actual_body
+  STATUS=$actual_status
 }
 
 # Prints the value of a token variable, or fails naming it.
@@ -103,8 +105,8 @@ token() {
 
 uuid() { node -e 'console.log(crypto.randomUUID())'; }
 
-# The first "id" in $RESPONSE.
-response_id() { printf '%s' "$RESPONSE" | sed -n 's/^[^{]*{"id":"\([^"]*\)".*/\1/p'; }
+# The top-level "id" of the JSON object in $RESPONSE.
+response_id() { RESPONSE=$RESPONSE node -e 'console.log(JSON.parse(process.env.RESPONSE).id ?? "")'; }
 
 # spec_lists PATH METHOD STATUS: fails unless openapi.yaml lists STATUS for METHOD on PATH.
 spec_lists() {
@@ -122,8 +124,10 @@ VENUE='{"name":"Demo Hall","address":{"street":"Rua de Passos Manuel 137","posta
 
 # submitVenue as the Venue Manager; leaves the Venue's id in $VENUE_ID.
 submit_venue() {
+  local vm
+  vm=$(token DEMO_VENUE_MANAGER_TOKEN)
   expect POST "$LOCAL_PUBLIC_URL/venues" 201 '"venueManagerId"' \
-    -H "authorization: Bearer $(token DEMO_VENUE_MANAGER_TOKEN)" -H 'content-type: application/json' --data "$VENUE"
+    -H "authorization: Bearer $vm" -H 'content-type: application/json' --data "$VENUE"
   VENUE_ID=$(response_id)
   [ -n "$VENUE_ID" ] || die "submitVenue answered no id"
 }
@@ -138,11 +142,13 @@ request_booking() {
 step_health() { expect GET "$LOCAL_INTERNAL_URL/health/live" 200 '{"status":"ok"}'; }
 
 step_ops() {
+  local vm
+  vm=$(token DEMO_VENUE_MANAGER_TOKEN)
   submit_venue
   expect GET "$LOCAL_INTERNAL_URL/venues/$VENUE_ID" 200 "\"id\":\"$VENUE_ID\"" -H 'x-service-name: events'
   request_booking
   expect GET "$LOCAL_PUBLIC_URL/venues/$VENUE_ID/availability?firstDay=2030-06-10&lastDay=2030-06-12" 200 \
-    '"takenDays":["2030-06-10"' -H "authorization: Bearer $(token DEMO_VENUE_MANAGER_TOKEN)"
+    '"takenDays":["2030-06-10"' -H "authorization: Bearer $vm"
 }
 
 # I5: run from a fresh clone started with a single `docker compose up`; down and up keep the data.
@@ -157,17 +163,22 @@ step_compose() {
   expect GET "$LOCAL_INTERNAL_URL/venues/$VENUE_ID" 200 "\"id\":\"$VENUE_ID\"" -H 'x-service-name: events'
 }
 
+# Each answered status must be one openapi.yaml lists for the operation; bodies are checked by their fields.
 step_openapi() {
-  spec_lists /venues get 200
   expect GET "$LOCAL_INTERNAL_URL/venues" 200 '[' -H 'x-service-name: events'
-  spec_lists '/venues/{venueId}' get 404
+  spec_lists /venues get "$STATUS"
   expect GET "$LOCAL_INTERNAL_URL/venues/$(uuid)" 404 '"status":404' -H 'x-service-name: events'
+  spec_lists '/venues/{venueId}' get "$STATUS"
+  [[ $RESPONSE == *'"type":'* && $RESPONSE == *'"title":'* ]] || die "getVenue's 404 is not a Problem: $RESPONSE"
 }
 
 step_security() {
+  local wrong
+  wrong=$(token DEMO_WRONG_ROLE_TOKEN)
+  token DEMO_VENUE_MANAGER_TOKEN >/dev/null
   expect POST "$LOCAL_PUBLIC_URL/venues" 401 '"status":401' -H 'content-type: application/json' --data "$VENUE"
   expect POST "$LOCAL_PUBLIC_URL/venues" 403 '"status":403' \
-    -H "authorization: Bearer $(token DEMO_WRONG_ROLE_TOKEN)" -H 'content-type: application/json' --data "$VENUE"
+    -H "authorization: Bearer $wrong" -H 'content-type: application/json' --data "$VENUE"
   submit_venue
 }
 
@@ -190,18 +201,22 @@ step_event() {
 
 step_ci() {
   local run issues prs
-  run=$(gh run list --workflow ci.yml --branch main --limit 1 --json databaseId --jq '.[0].databaseId')
-  [ -n "$run" ] || die "no CI run on main"
-  gh run view "$run"
-  run=$(gh run list --workflow ci.yml --status failure --limit 1 --json databaseId --jq '.[0].databaseId')
+  # I7: the latest run on main is green.
+  run=$(gh run list --workflow ci.yml --branch main --limit 1 --json databaseId,conclusion \
+    --jq '.[0] | select(.conclusion == "success") | .databaseId') || die "gh could not list the CI runs"
+  [ -n "$run" ] || die "the latest CI run on main is not green"
+  gh run view "$run" || die "gh could not open run $run"
+  # ci.yml is the gate: a failed run is a failing test, coverage below 50%, lint or the secret scan.
+  run=$(gh run list --workflow ci.yml --status failure --limit 1 --json databaseId --jq '.[0].databaseId // empty') ||
+    die "gh could not list the CI runs"
   [ -n "$run" ] || die "no failed CI run"
-  gh run view "$run"
+  gh run view "$run" || die "gh could not open run $run"
   command -v gitleaks >/dev/null || die "gitleaks is not installed"
   (cd "$ROOT" && gitleaks git --no-banner --redact) || die "the secret scan found a secret in the git history"
-  issues=$(gh issue list --state all --limit 10)
+  issues=$(gh issue list --state all --limit 10) || die "gh could not list the issues"
   [ -n "$issues" ] || die "no issues"
   echo "$issues"
-  prs=$(gh pr list --state merged --limit 10)
+  prs=$(gh pr list --state merged --limit 10) || die "gh could not list the pull requests"
   [ -n "$prs" ] || die "no merged pull requests"
   echo "$prs"
 }

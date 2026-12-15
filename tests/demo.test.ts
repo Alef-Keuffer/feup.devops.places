@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import http, { type IncomingMessage, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -53,8 +53,10 @@ function demo(args: string[], env: Record<string, string> = {}): Promise<Run> {
 }
 
 const servers: Server[] = [];
+const tempDirs: string[] = [];
 afterEach(async () => {
   await Promise.all(servers.splice(0).map((s) => new Promise((r) => s.close(r))));
+  for (const dir of tempDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
 /** A fake listener that answers `/health/live` with the given status and body, and 404 elsewhere. */
@@ -203,6 +205,9 @@ async function fakePlaces(opts: { unknownVenueStatus?: number } = {}): Promise<F
       DEMO_LOCAL_RABBITMQ_URL: await listen(handler('rabbitmq')),
       DEMO_VENUE_MANAGER_TOKEN: 'vm',
       DEMO_WRONG_ROLE_TOKEN: 'wrong',
+      // The broker login falls back to places:places; a developer's shell must not change it.
+      RABBITMQ_USER: '',
+      RABBITMQ_PASSWORD: '',
     },
   };
 }
@@ -213,6 +218,7 @@ async function fakePlaces(opts: { unknownVenueStatus?: number } = {}): Promise<F
  */
 function fakeTools(leaks = 0): { env: Record<string, string>; log: string } {
   const dir = mkdtempSync(join(tmpdir(), 'demo-tools-'));
+  tempDirs.push(dir);
   const log = join(dir, 'log');
   writeFileSync(log, '');
   const tool = (name: string, body: string) => {
@@ -224,6 +230,7 @@ function fakeTools(leaks = 0): { env: Record<string, string>; log: string } {
     'gh',
     `case "$*" in
   "run list"*"--status failure"*) echo 902 ;;
+  "run list"*"--branch main"*) [ -n "$FAKE_MAIN_RED" ] || echo 901 ;;
   "run list"*) echo 901 ;;
   "run view"*) echo "run $3: ci.yml" ;;
   "issue list"*) echo "57 OPEN Grilling Session 3" ;;
@@ -251,11 +258,12 @@ describe('demo.sh local checks', () => {
     );
   });
 
-  it('refuses a step that needs a token when none is set', async () => {
+  it('refuses a step that needs a token when none is set, before calling the API', async () => {
     const places = await fakePlaces();
     const { code, stderr } = await demo(['ops'], { ...places.env, DEMO_VENUE_MANAGER_TOKEN: '' });
     expect(code).not.toBe(0);
     expect(stderr).toContain('DEMO_VENUE_MANAGER_TOKEN');
+    expect(places.calls.filter((c) => c.includes('/venues'))).toEqual([]);
   });
 
   it('compose restarts the stack with down and up, and the Venue made before survives', async () => {
@@ -276,7 +284,7 @@ describe('demo.sh local checks', () => {
     expect(stdout).toContain('PASS openapi');
   });
 
-  it('openapi fails when the API answers a status openapi.yaml does not list', async () => {
+  it('openapi fails when getVenue of no Venue answers anything but 404', async () => {
     const places = await fakePlaces({ unknownVenueStatus: 418 });
     const { code, stderr } = await demo(['openapi'], places.env);
     expect(code).not.toBe(0);
@@ -320,6 +328,14 @@ describe('demo.sh local checks', () => {
     expect(log).toContain('gitleaks git');
     expect(log).toMatch(/gh issue list/);
     expect(log).toMatch(/gh pr list --state merged/);
+  });
+
+  it('ci fails when the latest run on main is not green', async () => {
+    const places = await fakePlaces();
+    const tools = fakeTools();
+    const { code, stderr } = await demo(['ci'], { ...places.env, ...tools.env, FAKE_MAIN_RED: '1' });
+    expect(code).not.toBe(0);
+    expect(stderr).toContain('not green');
   });
 
   it('ci fails when the secret scan finds a leak', async () => {
