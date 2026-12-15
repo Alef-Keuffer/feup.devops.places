@@ -2,7 +2,11 @@
 # Deploys a tagged release of Places to the production EC2 host (ADR-0013 decision 1).
 #
 # Usage: scripts/deploy.sh <ssh-target> <tag>
-#   scripts/deploy.sh ec2-user@places.51-21-0-1.sslip.io delivery-2
+#   scripts/deploy.sh ec2-user@places.16-170-80-134.sslip.io delivery-2
+#
+# Production EC2 host (eu-north-1, Elastic IP 16.170.80.134):
+#   - Public host:   https://places.16-170-80-134.sslip.io (G4 AWS Gateway g5Url)
+#   - Internal host: https://places-internal.16-170-80-134.sslip.io (G2 and G3 EC2 allowlist)
 #
 # On the host, it fetches tags in the checkout at $DEPLOY_DIR (default: ~/feup.devops.places),
 # checks out <tag> detached, and runs
