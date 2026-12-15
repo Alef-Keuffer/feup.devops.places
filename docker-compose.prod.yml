@@ -30,9 +30,10 @@ services:
     environment:
       PUBLIC_HOST: ${PUBLIC_HOST}
       INTERNAL_HOST: ${INTERNAL_HOST}
+    # IPv4 only: over IPv6, Docker's proxy hides the caller's address and the allowlist refuses G2 and G3.
     ports:
-      - "80:80"
-      - "443:443"
+      - "0.0.0.0:80:80"
+      - "0.0.0.0:443:443"
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy_data:/data

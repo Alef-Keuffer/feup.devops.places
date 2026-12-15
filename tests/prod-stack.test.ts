@@ -10,7 +10,7 @@ const repo = fileURLToPath(new URL('..', import.meta.url));
 const isolatedEnv = { PATH: process.env.PATH ?? '', HOME: process.env.HOME ?? '' };
 
 interface ComposeService {
-  ports?: { published?: string; target: number }[];
+  ports?: { published?: string; target: number; host_ip?: string }[];
   environment?: Record<string, string | null>;
   depends_on?: Record<string, unknown>;
 }
@@ -43,6 +43,13 @@ describe('production Compose stack', () => {
     expect((services.caddy?.ports ?? []).map((p) => p.target).sort()).toEqual([443, 80]);
   });
 
+  // Over IPv6, Docker's userland proxy replaces the caller's address with the bridge gateway,
+  // so the allowlist would refuse G2 and G3. IPv4 publishing keeps the real source address.
+  it('publishes Caddy on IPv4 only, so the allowlist sees the caller address', async () => {
+    const { services } = await prodConfig();
+    expect((services.caddy?.ports ?? []).map((p) => p.host_ip)).toEqual(['0.0.0.0', '0.0.0.0']);
+  });
+
   it('points the replicas at the external broker and drops the local observability endpoints', async () => {
     const { services } = await prodConfig();
     for (const name of ['places-1', 'places-2']) {
@@ -56,15 +63,16 @@ describe('production Compose stack', () => {
   });
 });
 
-// Runs the real Caddyfile in Docker. A network on G2's /24 lets a client take G2's address,
-// so the test shows both sides of the allowlist. A stand-in `nginx` names the listener it reached.
+// Runs the real Caddyfile in Docker. Networks on G2's and G3's /24s let clients take their
+// addresses, so the test shows both sides of the allowlist. A stand-in `nginx` names the listener it reached.
 describe('Caddy production hosts', () => {
   const run = (args: string[]) => exec('docker', args, { cwd: repo });
   const id = `places-caddy-test-${process.pid}`;
-  const curl = async (ip: string, host: string) => {
+  const g3Net = `${id}-g3`;
+  const curl = async (ip: string, host: string, network = id, caddyIp = '51.21.190.200') => {
     const { stdout } = await run([
-      'run', '--rm', '--network', id, '--ip', ip, 'curlimages/curl:8.11.1',
-      '-sk', '--resolve', `${host}:443:51.21.190.200`, '-w', ' %{http_code}', `https://${host}/`,
+      'run', '--rm', '--network', network, '--ip', ip, 'curlimages/curl:8.11.1',
+      '-sk', '--resolve', `${host}:443:${caddyIp}`, '-w', ' %{http_code}', `https://${host}/`,
     ]);
     return stdout;
   };
@@ -72,6 +80,7 @@ describe('Caddy production hosts', () => {
   it('sends the public host to :8080 and admits only allowlisted sources to :8081', async () => {
     const stub = 'printf ":8080 {\\n respond public\\n}\\n:8081 {\\n respond internal\\n}\\n" > /tmp/C && caddy run --adapter caddyfile --config /tmp/C';
     await run(['network', 'create', '--subnet', '51.21.190.0/24', id]);
+    await run(['network', 'create', '--subnet', '13.53.98.0/24', g3Net]);
     try {
       await run(['run', '-d', '--name', `${id}-nginx`, '--network', id, '--network-alias', 'nginx', 'caddy:2.10-alpine', 'sh', '-c', stub]);
       await run([
@@ -79,6 +88,7 @@ describe('Caddy production hosts', () => {
         '-e', 'PUBLIC_HOST=public.localhost', '-e', 'INTERNAL_HOST=internal.localhost',
         '-v', `${repo}Caddyfile:/etc/caddy/Caddyfile:ro`, 'caddy:2.10-alpine',
       ]);
+      await run(['network', 'connect', '--ip', '13.53.98.200', g3Net, `${id}-caddy`]);
       // Caddy issues its local certificates at start; wait until the public host answers.
       let first = '';
       for (let i = 0; i < 30 && !first.endsWith('200'); i++) {
@@ -87,10 +97,12 @@ describe('Caddy production hosts', () => {
       }
       expect(first).toBe('public 200');
       expect(await curl('51.21.190.127', 'internal.localhost')).toBe('internal 200');
+      expect(await curl('13.53.98.231', 'internal.localhost', g3Net, '13.53.98.200')).toBe('internal 200');
       expect(await curl('51.21.190.50', 'internal.localhost')).toMatch(/ 403$/);
+      expect(await curl('13.53.98.50', 'internal.localhost', g3Net, '13.53.98.200')).toMatch(/ 403$/);
     } finally {
       await run(['rm', '-f', `${id}-caddy`, `${id}-nginx`]).catch(() => undefined);
-      await run(['network', 'rm', id]).catch(() => undefined);
+      await run(['network', 'rm', id, g3Net]).catch(() => undefined);
     }
   }, 120_000);
 });
