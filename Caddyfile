@@ -1,0 +1,14 @@
+# Production TLS front for Places (ADR-0013 decision 1, ADR-0011 decision 4).
+# Caddy gets a certificate for each host. PUBLIC_HOST and INTERNAL_HOST come from .env.
+
+# Public listener: G4's AWS Gateway (`g5Url`).
+{$PUBLIC_HOST} {
+	reverse_proxy nginx:8080
+}
+
+# Internal listener: only G2's (51.21.190.127) and G3's (13.53.98.231) EC2 addresses.
+{$INTERNAL_HOST} {
+	@outsider not remote_ip 51.21.190.127 13.53.98.231
+	respond @outsider 403
+	reverse_proxy nginx:8081
+}
