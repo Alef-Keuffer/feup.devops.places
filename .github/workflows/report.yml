@@ -1,6 +1,7 @@
 # Builds the report PDF on each push to main and each pull request; the run's page lists it under Artifacts.
 # The same runs also fail on a file path in the Markdown docs that doesn't exist.
-# A pushed delivery-* tag also attaches the PDF to a release of that tag.
+# Every run also builds the code and OpenAPI zips Moodle asks for, and checks what they hold.
+# A pushed delivery-* tag attaches the PDF and both zips to a release of that tag.
 name: Report
 
 on:
@@ -70,9 +71,31 @@ jobs:
           archive: false
           if-no-files-found: error
 
+  zips:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build the code and OpenAPI zips
+        run: |
+          git archive --format=zip -o places-code.zip HEAD -- . ':!report' ':!docs' ':!.agents'
+          zip places-openapi.zip openapi.yaml
+      - name: Check what the zips hold
+        run: |
+          unzip -Z1 places-code.zip > code.txt
+          if grep -E '^(report|docs|\.agents)/' code.txt; then echo "places-code.zip holds the paths above" >&2; exit 1; fi
+          for f in src/server.ts Dockerfile docker-compose.yml .env.example; do
+            grep -qxF "$f" code.txt || { echo "places-code.zip lacks $f" >&2; exit 1; }
+          done
+          unzip -Z1 places-openapi.zip | grep -qxF openapi.yaml || { echo "places-openapi.zip lacks openapi.yaml" >&2; exit 1; }
+      - uses: actions/upload-artifact@v7
+        with:
+          name: moodle-zips
+          path: places-*.zip
+          if-no-files-found: error
+
   release:
     if: startsWith(github.ref, 'refs/tags/delivery-')
-    needs: pdf
+    needs: [pdf, zips]
     runs-on: ubuntu-24.04
     # Only this job writes, so the build's actions never hold a write token.
     permissions:
@@ -81,6 +104,9 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           name: ${{ github.ref_name }}.pdf
-      - run: gh release create "$GITHUB_REF_NAME" ./*.pdf --repo "$GITHUB_REPOSITORY" --generate-notes
+      - uses: actions/download-artifact@v8
+        with:
+          name: moodle-zips
+      - run: gh release create "$GITHUB_REF_NAME" ./*.pdf ./places-*.zip --repo "$GITHUB_REPOSITORY" --generate-notes
         env:
           GH_TOKEN: ${{ github.token }}
