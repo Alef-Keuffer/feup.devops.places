@@ -6,11 +6,11 @@ Besides its REST API, Places talks to the other groups through messages on the b
 
 ### Messages
 
-All three are what Richardson calls *event* messages: each indicates that something notable has occurred in the sender, and an event is often a domain event, a state change of a domain object [@richardson2019, sec. 3.3.1]^["Event—A message indicating that something notable has occurred in the sender." (p. 86); "An event is often a domain event, which represents a state change of a domain object such as an Order, or a Customer." (p. 86)]. Each goes on a publish-subscribe channel, which delivers each message to all of the attached consumers, so every group that subscribes gets its own copy [@richardson2019, sec. 3.3.1]^["A publish-subscribe channel delivers each message to all of the attached consumers." (p. 87)]. Places publishes on a channel of its own, the *Places topic*: a durable topic exchange named `places`, on which each message's routing key is its type, `BookingConfirmed` or `BookingCancelled`, so that a consumer binds only to the types it handles. It reads *Event cancelled* from the *Log topic*, G2's durable topic exchange `events`, on which Promoters and Events (G2) publishes its Event messages with each message's type as its routing key (L4). G3 tells us that G4 runs RabbitMQ, which question L7 asks G4 to confirm.
+All three are what Richardson calls *event* messages: each indicates that something notable has occurred in the sender, and an event is often a domain event, a state change of a domain object [@richardson2019, sec. 3.3.1]^["Event—A message indicating that something notable has occurred in the sender." (p. 86); "An event is often a domain event, which represents a state change of a domain object such as an Order, or a Customer." (p. 86)]. Each goes on a publish-subscribe channel, which delivers each message to all of the attached consumers, so every group that subscribes gets its own copy [@richardson2019, sec. 3.3.1]^["A publish-subscribe channel delivers each message to all of the attached consumers." (p. 87)]. Places publishes on a channel of its own, the *Places topic*: a durable topic exchange named `places`, on which each message's routing key is its type, `BookingConfirmed` or `BookingCancelled`, so that a consumer binds only to the types it handles. It reads *Event cancelled* from G2's durable topic exchange `events`, on which Promoters and Events (G2) publishes its Event messages with each message's type as its routing key (L4). G3 tells us that G4 runs RabbitMQ, which question L7 asks G4 to confirm.
 
 Messages are JSON, a text-based message format [@richardson2019, sec. 3.1.4]^["The first category is text-based formats such as JSON and XML." (p. 71)]. A message format has to be one every language can use [@richardson2019, sec. 3.1.4]^["it’s essential to use a cross-language message format." (p. 71)], and every group's stack can read and write JSON. They follow the conventions of NFR-9 that the REST API section proposes (Table \ref{tab:conventions}): UUIDs for ids, ISO 8601 for dates and times, whole days in the Europe/Lisbon time zone, and amounts in EUR as decimal strings with two decimals. Each has a `type` field naming the message, so that a consumer can tell the messages on a channel apart without relying on the routing key. Every message Places sends carries the Booking id (NFR-6).
 
-Places reads only the fields it needs from a message and ignores any others. For evolving an API, Richardson recommends the Robustness principle: be conservative in what you do, be liberal in what you accept from others [@richardson2019, sec. 3.1.3]^["Be conservative in what you do, be liberal in what you accept from others." (p. 70)]. Places also ignores messages of types it doesn't handle, such as *Event scheduled* on the Log topic (FR-27). We ask the consumers of Places' messages to read them the same way, so that Places can add a field without breaking them.
+Places reads only the fields it needs from a message and ignores any others. For evolving an API, Richardson recommends the Robustness principle: be conservative in what you do, be liberal in what you accept from others [@richardson2019, sec. 3.1.3]^["Be conservative in what you do, be liberal in what you accept from others." (p. 70)]. Places also ignores messages of types it doesn't handle, such as *Event scheduled* on `events` (FR-27). We ask the consumers of Places' messages to read them the same way, so that Places can add a field without breaking them.
 
 #### *Booking confirmed* {.unnumbered .unlisted}
 
@@ -70,7 +70,7 @@ Sent when
 #### *Event cancelled* {.unnumbered .unlisted}
 
 Channel
-:   The Log topic.
+:   G2's exchange `events`.
 
 Producer
 :   Promoters and Events (G2).
@@ -79,9 +79,9 @@ Consumers
 :   Places, which runs `handleEventCancelled` (FR-26), and any other group that subscribes.
 
 Sent when
-:   An Event is cancelled. G2 also publishes *Event scheduled* and other messages on the Log topic, which Places ignores (FR-27).
+:   An Event is cancelled. G2 also publishes *Event scheduled* and other messages on `events`, which Places ignores (FR-27).
 
-G2 designs this message, so the table lists only the fields Places relies on. Its routing key on the Log topic is its type, `EventCancelled` (L4).
+G2 designs this message, so the table lists only the fields Places relies on. Its routing key on `events` is its type, `EventCancelled` (L4).
 
 | Field | Type | Meaning |
 |------------------|-----------|---------------------------------------------------------------|
@@ -169,59 +169,69 @@ Places takes the first of Richardson's two ways: its only handler, `handleEventC
 
 ### Collaborations
 
-Figure \ref{fig:collaborations} draws every flow between Places and the other groups, and Table \ref{tab:flows} says what each carries and why it is a REST call or a message. A flow is a synchronous REST call when the caller needs the answer before it can go on. It goes through the broker when the sender only states a fact, which any number of groups may act on in their own time. Messages also keep each group's availability its own: Places books Venues while Billing is down, and its messages wait on the broker [@richardson2019, sec. 3.4]^["the message broker buffers messages until they can be consumed." (p. 105); "even if Consumer Service is down, for example, Order Service still creates orders" (p. 108); "Eventually, Consumer Service will come back up and process any queued messages" (p. 108)].
+Figure \ref{fig:architecture} draws Places as it is deployed, and every REST call and message between it and the other groups. A collaboration is a synchronous REST call when the caller needs the answer before it can go on. It goes through the broker when the sender only states a fact, which any number of groups may act on in their own time. Messages also keep each group's availability its own: Places books Venues while Billing is down, and its messages wait on the broker [@richardson2019, sec. 3.4]^["the message broker buffers messages until they can be consumed." (p. 105); "even if Consumer Service is down, for example, Order Service still creates orders" (p. 108); "Eventually, Consumer Service will come back up and process any queued messages" (p. 108)].
 
 ```{=latex}
 \begin{figure}[htbp]
 \centering
-\begin{tikzpicture}[
-    box/.style={draw, rounded corners, align=center, minimum width=2cm, minimum height=0.9cm, font=\small},
+\resizebox{\linewidth}{!}{\begin{tikzpicture}[
+    box/.style={draw, rounded corners, align=center, minimum width=1.9cm, minimum height=0.8cm, font=\small},
     system/.style={box, very thick, font=\small\bfseries},
-    channel/.style={draw, align=center, minimum width=2cm, minimum height=0.7cm, font=\small},
-    rest/.style={-{Stealth[length=2.4mm]}},
-    msg/.style={-{Stealth[length=2.4mm]}, dashed},
-    num/.style={draw, solid, rounded corners=2pt, fill=white, inner sep=1.5pt, font=\scriptsize}]
-  \node[system] (places) at (0,0) {Places\\(G5)};
-  \node[box] (gateway) at (-3.2,0) {Gateway\\(G4)};
-  \node[box] (promoter) at (-6.2,1) {Promoter};
-  \node[box] (manager) at (-6.2,-1) {Venue\\Manager};
-  \node[box] (tickets) at (0,-3) {Tickets\\(G3)};
-  \node[channel] (log) at (3.3,1.7) {Log topic};
-  \node[channel] (ptopic) at (3.3,0) {Places topic};
-  \node[draw, dotted, inner sep=7pt, fit=(log) (ptopic), label={[font=\scriptsize]above:Message broker (G4)}] {};
-  \node[box] (events) at (6.6,2.4) {Events\\(G2)};
-  \node[box] (billing) at (6.6,0) {Billing\\(G3)};
-  \node[box] (reviews) at (3.3,-2.2) {Reviews\\(G1)};
+    channel/.style={draw, align=center, minimum width=1.9cm, minimum height=0.7cm, font=\small},
+    group/.style={draw, dotted, inner sep=5pt},
+    rest/.style={-{Stealth[length=2.2mm]}},
+    msg/.style={-{Stealth[length=2.2mm]}, dashed},
+    lbl/.style={font=\scriptsize\ttfamily, align=center, fill=white, inner sep=1pt}]
+  \node[box] (client) at (-5.8,9) {Promoter or\\Venue Manager};
+  \node[box] (gateway) at (-5.8,6) {Gateway\\(G4)};
+  \node[box] (users) at (-5.8,3.6) {Users\\(G4)};
+  \node[box] (tickets) at (-1.8,9) {Tickets\\(G3)};
+  \node[box] (events) at (6.0,9) {Events\\(G2)};
+  \node[box] (nginx) at (0,6) {Nginx};
+  \node[system] (p1) at (-1.1,3.6) {places-1};
+  \node[system] (p2) at (1.1,3.6) {places-2};
+  \node[box] (pg) at (0,1.2) {PostgreSQL};
+  \node[group, fit=(p1) (p2)] (places) {};
+  \node[group, inner sep=9pt, fit=(nginx) (places) (pg), label={[font=\scriptsize]below:Places (G5)}] {};
+  \node[channel] (exevents) at (5.4,6.0) {exchange\\\texttt{events}};
+  \node[channel] (explaces) at (5.4,3.0) {exchange\\\texttt{places}};
+  \node[group, inner sep=8pt, fit=(exevents) (explaces), label={[font=\scriptsize]below:Broker (G4)}] {};
+  \node[box] (billing) at (6.6,-0.4) {Billing\\(G3)};
+  \node[box] (reviews) at (3.7,0.6) {Reviews\\(G1)};
 
-  \draw[rest] (promoter.east) -- node[num] {1} (gateway.north west);
-  \draw[rest] (manager.east) -- node[num] {1} (gateway.south west);
-  \draw[rest] (gateway) -- node[num] {1} (places);
-  \draw[rest] (events.north) -- ++(0,0.6) -| node[num, pos=0.25] {2} (places.north);
-  \draw[rest] (tickets) -- node[num] {3} (places);
-  \draw[rest] (places.south east) -- node[num] {5} (reviews.west);
+  % Synchronous REST calls
+  \draw[rest] (client) -- node[lbl] {POST /users/login\\/venues, /venues/\{venueId\}/\ldots} (gateway);
+  \draw[rest] (gateway) -- node[lbl] {POST /users/login} (users);
+  \draw[rest] (gateway) -- node[lbl, above=1pt] {/venues,\\/venues/\{venueId\}/\ldots} (nginx);
+  \draw[rest] (tickets.south) -- node[lbl] {GET /venues/\{venueId\}} (nginx.north west);
+  \draw[rest] (events.west) -| (nginx.north);
+  \node[lbl, anchor=north] at (2.7,8.85) {GET /venues\\GET /venues/\{venueId\}\\POST /bookings\\GET /bookings?eventId=\{eventId\}\\DELETE /bookings/\{bookingId\}};
+  \draw[rest] (nginx) -- (p1);
+  \draw[rest] (nginx) -- (p2);
+  \draw[rest] (places) -- node[lbl] {SQL} (pg);
+  \draw[rest] (places.west) -- node[lbl, above=1pt] {GET /.well-known/\\jwks.json} (users);
+  \draw[rest] (places.south east) -- node[lbl, pos=0.7] {GET /api/v1/\\ratings/venues} (reviews.north west);
 
-  \draw[msg] (events.west) -- node[num, pos=0.4] {4} (log.east);
-  \draw[msg] (log.west) -- node[num] {4} (places.north east);
-  \draw[msg] (places) -- node[num, pos=0.4] {6, 7} (ptopic);
-  \draw[msg] (ptopic.east) -- node[num, pos=0.6] {6, 7} (billing);
-  \draw[msg] (ptopic.east) -- node[num, pos=0.6] {7} (events.south west);
-\end{tikzpicture}
-\caption{Collaborations between Places and the other groups. Solid arrows are synchronous REST calls, from the caller to the service it calls. Dashed arrows are messages, from the producer to a channel on the broker and from the channel to each consumer. The numbers refer to Table \ref{tab:flows}.}
-\label{fig:collaborations}
+  % Asynchronous messages
+  \draw[msg] (events) -- node[lbl] {EventCancelled} (exevents);
+  \draw[msg] (exevents.west) -- node[lbl] {EventCancelled} (places.north east);
+  \draw[msg] (places.east) -- node[lbl, above=1pt] {BookingConfirmed,\\BookingCancelled} (explaces);
+  \draw[msg] (explaces.south east) -- node[lbl, pos=0.6] {BookingConfirmed,\\BookingCancelled} (billing);
+  \draw[msg] (explaces.east) -- ++(1.3,0) |- node[lbl, pos=0.25] {BookingCancelled} (events.east);
+\end{tikzpicture}}
+\caption{Places as deployed, and its collaborations with the other groups. Solid arrows are synchronous calls, from the caller to the service it calls, labelled with their REST endpoints; the Gateway forwards every \texttt{/venues} route of \texttt{openapi.yaml}. Nginx spreads each request over Places' two replicas, which share one PostgreSQL database. Dashed arrows are messages, from the producer to an exchange on G4's broker and from the exchange to each consumer, labelled with their routing keys, which are the messages' types.}
+\label{fig:architecture}
 \end{figure}
 ```
 
-| # | Flow | What it carries | Why REST or the broker |
-|----|---------------------------|-------------------------------------|--------------------------------------|
-| 1 | Promoter or Venue Manager → Gateway → Places | Every user request, with the user id the Gateway forwards: searches, reading a Venue, availability checks, Venue changes, a Venue's Bookings and their cancellation. | REST. A user waits for the answer. |
-| 2 | Events → Places | Venues (`searchVenues`, `getVenue`), Booking requests (`requestBooking`), an Event's Booking (`findEventBooking`) and Booking cancellations (`cancelBooking`). | REST. Events needs each answer before it goes on, for the reasons the REST API section gives. |
-| 3 | Tickets → Places | A Venue by its id (`getVenue`), for its name and address. | REST. Tickets reads them once per Event, when Events publishes the Event, and Places publishes no messages about Venues that Tickets could keep a copy from. |
-| 4 | Events → Log topic → Places | *Event cancelled* (`handleEventCancelled`). | Broker. Events states the fact once for every group that cares, and needs no answer. |
-| 5 | Places → Reviews | Every Venue's Rating, in one call every five minutes (`refreshRatings`). | REST. Each refresh reads every Rating again, so a refresh that fails is put right by the next. Places keeps a copy of the Rating, so search doesn't call Reviews. |
-| 6 | Places → Places topic → Billing | *Booking confirmed* (`requestBooking`). | Broker. A Booking doesn't wait for Billing, and any other group that needs the fact can subscribe. |
-| 7 | Places → Places topic → Events, Billing | *Booking cancelled* (`cancelBooking`, `cancelVenueBooking`, `handleEventCancelled`, and `requestBooking` for a Rebooking). | Broker. One message serves both groups, and it tells Events of a Venue Manager's cancellation without Events asking. Events consumes it and matches it by `bookingId`. |
+Each collaboration is a REST call or a message for its own reason.
 
-: The flows of Figure \ref{fig:collaborations}. \label{tab:flows}
+- **Promoters and Venue Managers call Places through the Gateway**, with a token from G4's Users service, since a user waits for the answer. Places also checks each token's signature against the keys Users publishes.
+- **Events calls Places** to search and read Venues, request a Booking, read its Event's Booking and cancel a Booking, because Events needs each answer before it goes on, for the reasons the REST API section gives.
+- **Tickets reads a Venue by its id** for its name and address, once per Event, when Events publishes the Event. Places publishes no messages about Venues that Tickets could keep a copy from.
+- **Places reads every Venue's Rating from Reviews**, in one call every five minutes. Each refresh reads every Rating again, so a refresh that fails is put right by the next, and search never calls Reviews.
+- **Events publishes *Event cancelled* on `events`**: it states the fact once for every group that cares, and needs no answer.
+- **Places publishes *Booking confirmed* and *Booking cancelled* on `places`**. A Booking doesn't wait for Billing, one *Booking cancelled* serves both Events and Billing, and it tells Events of a Venue Manager's cancellation without Events asking. Events matches it by `bookingId`.
 
-Events and Tickets, in flows 2 and 3, call Places directly rather than through the Gateway, and name themselves with the `X-Service-Name` header (Table \ref{tab:identity}). Places calls Reviews the same way in flow 5, as `places`, which G1 accepts, since its Rating calls only read (L13).
+Events and Tickets call Places directly rather than through the Gateway, and name themselves with the `X-Service-Name` header (Table \ref{tab:identity}). Places calls Reviews the same way, as `places`, which G1 accepts, since its Rating calls only read (L13).
 G3 has confirmed that Tickets reads a Venue with a REST GET.

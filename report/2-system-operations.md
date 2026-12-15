@@ -65,7 +65,7 @@ Table \ref{tab:operations} lists every operation, with the actor that calls it, 
 | `getVenue` | Query | Any user, Events, Tickets | US-12 | FR-3, FR-10, FR-33, NFR-7 |
 | `listVenueBookings` | Query | Venue Manager | US-9 | FR-28, FR-36 |
 | `findEventBooking` | Query | Events | US-4 | FR-38 |
-| `handleEventCancelled` | Command | Events, through the Log topic | US-4 | FR-26, FR-27, FR-30 to FR-32, NFR-4, NFR-5 |
+| `handleEventCancelled` | Command | Events, through G2's exchange `events` | US-4 | FR-26, FR-27, FR-30 to FR-32, NFR-4, NFR-5 |
 | `refreshRatings` | Command | Places itself, every five minutes | US-11 | FR-33, FR-34, NFR-7 |
 
 : The system operations of Places. \label{tab:operations}
@@ -304,12 +304,12 @@ Postconditions
 
 ## Operations triggered by messages
 
-Two operations start not from a request but from a message another group sends through the broker. Places ignores *Event scheduled* and every other message on the Log topic (FR-27). The broker delivers each message at least once, so each operation has the same effect whether its message arrives once or twice (NFR-5). They have no preconditions: there is no caller to reject a message to, so a message that doesn't apply changes nothing.
+Two operations start not from a request but from a message another group sends through the broker. Places ignores *Event scheduled* and every other message on G2's exchange `events` (FR-27). The broker delivers each message at least once, so each operation has the same effect whether its message arrives once or twice (NFR-5). They have no preconditions: there is no caller to reject a message to, so a message that doesn't apply changes nothing.
 
 #### `handleEventCancelled` {.unnumbered .unlisted}
 
 Parameters
-:   An *Event cancelled* message from the Log topic, naming the Event (FR-26).
+:   An *Event cancelled* message from G2's exchange `events`, naming the Event (FR-26).
 
 Result
 :   Nothing.
