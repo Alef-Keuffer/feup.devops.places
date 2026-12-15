@@ -1,6 +1,9 @@
 import { execFile } from 'node:child_process';
-import http, { type Server } from 'node:http';
+import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import http, { type IncomingMessage, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 
 // The runbook of record decision 4 (docs/grilling/2026-12-15-integration-and-demo.md), in its order, with
@@ -10,9 +13,10 @@ const RUNBOOK = [
   ['scenario', 'prod', 'G1,G2'],
   ['health', 'local', '-'],
   ['ops', 'local', 'I1,A2'],
+  ['compose', 'local', 'I5'],
   ['openapi', 'local', 'I2'],
   ['security', 'local', 'I3'],
-  ['event', 'local', 'I6'],
+  ['event', 'local', 'I6,A4'],
   ['r1', 'local', 'R1'],
   ['r2', 'local', 'R2'],
   ['traffic', 'local', 'O1'],
@@ -123,15 +127,220 @@ describe('demo.sh <step>', () => {
   });
 });
 
+const VENUE_ID = '11111111-1111-4111-8111-111111111111';
+const BOOKING_ID = '22222222-2222-4222-8222-222222222222';
+const VENUE = JSON.stringify({ id: VENUE_ID, venueManagerId: '33333333-3333-4333-8333-333333333333', name: 'Demo Hall', listed: true, roomCount: 0 });
+const problem = (status: number) => JSON.stringify({ type: 'about:blank', title: 'x', status });
+
+interface FakePlaces {
+  env: Record<string, string>;
+  /** One line per request: `<listener> <method> <path> <credential>`. */
+  calls: string[];
+}
+
+function readBody(req: IncomingMessage): Promise<string> {
+  return new Promise((resolve) => {
+    let body = '';
+    req.on('data', (chunk) => (body += chunk));
+    req.on('end', () => resolve(body));
+  });
+}
+
+async function listen(handler: (req: IncomingMessage, body: string) => [number, string]): Promise<string> {
+  const server = http.createServer(async (req, res) => {
+    const [status, body] = handler(req, await readBody(req));
+    res.writeHead(status, { 'content-type': 'application/json' });
+    res.end(body);
+  });
+  servers.push(server);
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+  return `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+}
+
+/**
+ * A fake local stack that answers the demo's requests as Places does: `vm` is a venue-manager token,
+ * `wrong` a token without the role. Publishing `EventCancelled` for the booked Event removes its Booking.
+ */
+async function fakePlaces(opts: { unknownVenueStatus?: number } = {}): Promise<FakePlaces> {
+  const calls: string[] = [];
+  let bookedEventId: string | undefined;
+  const handler = (listener: string) => (req: IncomingMessage, body: string): [number, string] => {
+    const [path, query = ''] = (req.url ?? '').split('?');
+    const credential = req.headers.authorization ?? req.headers['x-service-name'] ?? '-';
+    calls.push(`${listener} ${req.method} ${path} ${credential}`);
+    const auth = req.headers.authorization;
+    const route = `${req.method} ${path}`;
+    if (route === 'GET /health/live') return [200, '{"status":"ok"}'];
+    if (route === 'POST /api/exchanges/%2F/events/publish') {
+      const payload = JSON.parse(JSON.parse(body).payload);
+      if (payload.type === 'EventCancelled' && payload.payload.eventId === bookedEventId) bookedEventId = undefined;
+      return [200, '{"routed":true}'];
+    }
+    if (route === 'POST /venues') {
+      if (auth === undefined) return [401, problem(401)];
+      if (auth !== 'Bearer vm') return [403, problem(403)];
+      return [201, VENUE];
+    }
+    if (route === 'GET /venues') return [200, `[${VENUE}]`];
+    if (route === `GET /venues/${VENUE_ID}`) return [200, VENUE];
+    if (route === `GET /venues/${VENUE_ID}/availability`) return [200, '{"available":false,"takenDays":["2030-06-10"]}'];
+    if (route.startsWith('GET /venues/')) return [opts.unknownVenueStatus ?? 404, problem(opts.unknownVenueStatus ?? 404)];
+    if (route === 'POST /bookings') {
+      bookedEventId = JSON.parse(body).eventId;
+      return [201, JSON.stringify({ id: BOOKING_ID, eventId: bookedEventId, amount: '1500.00' })];
+    }
+    if (route === 'GET /bookings') {
+      const eventId = new URLSearchParams(query).get('eventId');
+      return [200, eventId !== null && eventId === bookedEventId ? `[{"id":"${BOOKING_ID}","eventId":"${eventId}"}]` : '[]'];
+    }
+    return [404, '{}'];
+  };
+  return {
+    calls,
+    env: {
+      DEMO_LOCAL_PUBLIC_URL: await listen(handler('public')),
+      DEMO_LOCAL_INTERNAL_URL: await listen(handler('internal')),
+      DEMO_LOCAL_RABBITMQ_URL: await listen(handler('rabbitmq')),
+      DEMO_VENUE_MANAGER_TOKEN: 'vm',
+      DEMO_WRONG_ROLE_TOKEN: 'wrong',
+    },
+  };
+}
+
+/**
+ * Fake `docker`, `gh` and `gitleaks` on PATH: each logs its arguments to `log`. `gitleaks` exits with
+ * `leaks` (1 means it found a secret).
+ */
+function fakeTools(leaks = 0): { env: Record<string, string>; log: string } {
+  const dir = mkdtempSync(join(tmpdir(), 'demo-tools-'));
+  const log = join(dir, 'log');
+  writeFileSync(log, '');
+  const tool = (name: string, body: string) => {
+    writeFileSync(join(dir, name), `#!/bin/sh\necho "${name} $*" >> '${log}'\n${body}\n`);
+    chmodSync(join(dir, name), 0o755);
+  };
+  tool('docker', 'exit 0');
+  tool(
+    'gh',
+    `case "$*" in
+  "run list"*"--status failure"*) echo 902 ;;
+  "run list"*) echo 901 ;;
+  "run view"*) echo "run $3: ci.yml" ;;
+  "issue list"*) echo "57 OPEN Grilling Session 3" ;;
+  "pr list"*) echo "147 feat/issue-129-demo-framework MERGED" ;;
+esac`,
+  );
+  tool('gitleaks', `exit ${leaks}`);
+  return { env: { PATH: `${dir}:${process.env.PATH}` }, log };
+}
+
+describe('demo.sh local checks', () => {
+  it('ops runs a command and a query against the API', async () => {
+    const places = await fakePlaces();
+    const { code, stdout, stderr } = await demo(['ops'], places.env);
+    expect(stderr).toBe('');
+    expect(code).toBe(0);
+    expect(stdout).toContain('PASS ops');
+    expect(places.calls).toEqual(
+      expect.arrayContaining([
+        'public POST /venues Bearer vm',
+        `internal GET /venues/${VENUE_ID} events`,
+        'internal POST /bookings events',
+        `public GET /venues/${VENUE_ID}/availability Bearer vm`,
+      ]),
+    );
+  });
+
+  it('refuses a step that needs a token when none is set', async () => {
+    const places = await fakePlaces();
+    const { code, stderr } = await demo(['ops'], { ...places.env, DEMO_VENUE_MANAGER_TOKEN: '' });
+    expect(code).not.toBe(0);
+    expect(stderr).toContain('DEMO_VENUE_MANAGER_TOKEN');
+  });
+
+  it('compose restarts the stack with down and up, and the Venue made before survives', async () => {
+    const places = await fakePlaces();
+    const tools = fakeTools();
+    const { code, stdout } = await demo(['compose'], { ...places.env, ...tools.env });
+    expect(code).toBe(0);
+    expect(stdout).toContain('PASS compose');
+    const docker = readFileSync(tools.log, 'utf8').trim().split('\n');
+    expect(docker).toEqual(['docker compose down', 'docker compose up -d --wait']);
+    expect(places.calls.at(-1)).toBe(`internal GET /venues/${VENUE_ID} events`);
+  });
+
+  it('openapi passes when the statuses are the ones openapi.yaml lists', async () => {
+    const places = await fakePlaces();
+    const { code, stdout } = await demo(['openapi'], places.env);
+    expect(code).toBe(0);
+    expect(stdout).toContain('PASS openapi');
+  });
+
+  it('openapi fails when the API answers a status openapi.yaml does not list', async () => {
+    const places = await fakePlaces({ unknownVenueStatus: 418 });
+    const { code, stderr } = await demo(['openapi'], places.env);
+    expect(code).not.toBe(0);
+    expect(stderr).toContain('FAIL');
+  });
+
+  it('security shows 401 without a token, 403 with the wrong role, then 201', async () => {
+    const places = await fakePlaces();
+    const { code, stdout } = await demo(['security'], places.env);
+    expect(code).toBe(0);
+    expect(stdout).toContain('PASS security');
+    expect(places.calls.filter((c) => c.startsWith('public POST /venues'))).toEqual([
+      'public POST /venues -',
+      'public POST /venues Bearer wrong',
+      'public POST /venues Bearer vm',
+    ]);
+  });
+
+  it('event publishes EventCancelled and shows Places remove the Booking', async () => {
+    const places = await fakePlaces();
+    const { code, stdout } = await demo(['event'], places.env);
+    expect(code).toBe(0);
+    expect(stdout).toContain('PASS event');
+    // Basic auth as places:places, the .env.example broker user.
+    expect(places.calls).toContain(`rabbitmq POST /api/exchanges/%2F/events/publish Basic ${btoa('places:places')}`);
+    const publish = places.calls.findIndex((c) => c.includes('/events/publish'));
+    // The step reads the Event's Booking before the event (the step asserts it is there) and after (gone).
+    expect(places.calls.slice(0, publish)).toContain('internal GET /bookings events');
+    expect(places.calls.slice(publish)).toContain('internal GET /bookings events');
+  });
+
+  it('ci shows the CI runs, the secret scan, the issues and the merged pull requests', async () => {
+    const places = await fakePlaces();
+    const tools = fakeTools();
+    const { code, stdout } = await demo(['ci'], { ...places.env, ...tools.env });
+    expect(code).toBe(0);
+    expect(stdout).toContain('PASS ci');
+    const log = readFileSync(tools.log, 'utf8');
+    expect(log).toContain('gh run view 901');
+    expect(log).toContain('gh run view 902');
+    expect(log).toContain('gitleaks git');
+    expect(log).toMatch(/gh issue list/);
+    expect(log).toMatch(/gh pr list --state merged/);
+  });
+
+  it('ci fails when the secret scan finds a leak', async () => {
+    const places = await fakePlaces();
+    const tools = fakeTools(1);
+    const { code, stderr } = await demo(['ci'], { ...places.env, ...tools.env });
+    expect(code).not.toBe(0);
+    expect(stderr).toContain('secret scan');
+  });
+});
+
 describe('demo.sh rehearse', () => {
   it('runs only the steps marked safe to repeat', async () => {
-    const stack = await fakeStack(200, '{"status":"ok"}');
+    const places = await fakePlaces();
+    const tools = fakeTools();
     const plan = await demo(['plan']);
     const safe = planRows(plan.stdout).filter((r) => r[3] === 'yes').map((r) => r[0]);
     expect(safe).toContain('health');
     expect(safe.length).toBeLessThan(RUNBOOK.length);
 
-    const { code, stdout } = await demo(['rehearse'], stack);
+    const { code, stdout } = await demo(['rehearse'], { ...places.env, ...tools.env });
     expect(code).toBe(0);
     expect([...stdout.matchAll(/^RUN (\S+)/gm)].map((m) => m[1])).toEqual(safe);
   });
