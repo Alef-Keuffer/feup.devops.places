@@ -67,6 +67,24 @@ describe('production Compose stack', () => {
       expect(service?.environment?.OTEL_EXPORTER_OTLP_ENDPOINT ?? '').toBe('');
     }
   });
+
+  it('records the provisioned EC2 sslip.io public and internal hosts in .env.example', () => {
+    const { services } = config;
+    expect(services.caddy?.environment?.PUBLIC_HOST).toBe('places.16-170-80-134.sslip.io');
+    expect(services.caddy?.environment?.INTERNAL_HOST).toBe('places-internal.16-170-80-134.sslip.io');
+  });
+});
+
+describe('scripts/deploy.sh', () => {
+  it('documents the production EC2 host in --help and rejects wrong arity with exit code 2', async () => {
+    const { stdout } = await exec('bash', ['scripts/deploy.sh', '--help'], { cwd: repo, env: isolatedEnv });
+    expect(stdout).toContain('places.16-170-80-134.sslip.io');
+    expect(stdout).toContain('places-internal.16-170-80-134.sslip.io');
+
+    await expect(exec('bash', ['scripts/deploy.sh'], { cwd: repo, env: isolatedEnv })).rejects.toMatchObject({
+      code: 2,
+    });
+  });
 });
 
 // Runs the real Caddyfile in Docker. Networks on G2's and G3's /24s let clients take their
