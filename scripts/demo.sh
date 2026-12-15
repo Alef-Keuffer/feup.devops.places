@@ -18,12 +18,15 @@
 #   DEMO_USERS_URL           G4's Gateway in front of the Users service (default: the live AWS Gateway)
 #   DEMO_VENUE_MANAGER_EMAIL, DEMO_VENUE_MANAGER_PASSWORD, DEMO_PROMOTER_EMAIL, DEMO_PROMOTER_PASSWORD
 #                            the demo accounts at G4 (no default; never committed)
+#   DEMO_VENUE_MANAGER_TOKEN a token with the venue-manager role, from G4's POST /users/login
+#   DEMO_WRONG_ROLE_TOKEN    a token without it (G4's `client` role), for the security step
 #   DEMO_LOCAL_RABBITMQ_URL  the local broker's management API (default http://localhost:15672), with
 #                            DEMO_RABBITMQ_USER and DEMO_RABBITMQ_PASSWORD (default places, as .env.example)
 #   DEMO_EVENT_TIMEOUT       seconds to wait for an event (default 10)
 # The local resilience and observability steps (r1, r2, traffic, o2) also use Docker Compose on this
 # repository's docker-compose.yml, jq, DEMO_LOCAL_LOKI_URL (default http://localhost:3100) and
 # DEMO_LOCAL_GRAFANA_URL (default http://localhost:3000).
+# The ci step needs gh (logged in) and gitleaks; the compose step runs docker compose in this checkout.
 # Works with macOS's bash 3.2: no associative arrays, no mapfile.
 set -euo pipefail
 
@@ -49,15 +52,16 @@ ROOT=$(cd "$(dirname "$0")/.." && pwd)
 STEPS='
 scenario        prod        G1,G2     no    pending: end-to-end scenario through the AWS Gateway
 health          local       -         yes   GET internal /health/live answers 200 {"status":"ok"}
-ops             local       I1,A2     no    pending: 3 operations picked from the report
-openapi         local       I2        no    pending: 2 endpoints picked from openapi.yaml
-security        local       I3        no    pending: no token 401, wrong role 403, valid 2xx
-event           local       I6        no    pending: trigger an event and show the consumer react
+ops             local       I1,A2     no    submitVenue, getVenue, requestBooking, checkAvailability
+compose         local       I5        no    on a fresh clone: docker compose down, up; a Venue made before is kept
+openapi         local       I2        yes   searchVenues and getVenue of no Venue; each answered status is in openapi.yaml
+security        local       I3        no    POST /venues: no token 401, wrong role 403, venue-manager 201
+event           local       I6,A4     no    publish EventCancelled; the Places consumer removes the Booking
 r1              local       R1        no    stop RabbitMQ: a Booking still answers 201, waits in the outbox, flushes on restart
 r2              local       R2        no    kill, then stop, places-1 under load: every request answers 200
 traffic         local       O1        no    send 2xx, 401, 403 and 404 requests for the Grafana panels
 o2              local       O2        no    book with an X-Correlation-Id, find its log lines in Loki
-ci              local       I7,I4,I8  no    pending: CI runs, secret scan, issues and pull requests
+ci              local       I7,I4,I8  yes   latest and failed CI runs, gitleaks over all history, issues, merged PRs
 diagram         local       A1        no    docker compose ps: every service of docker-compose.yml runs
 data            local       A3        no    the call refreshRatings makes to G1, GET /api/v1/ratings/venues, then that Rating in Places
 communication   local       A4        no    POST /bookings as G2 answers 201, then BookingConfirmed arrives on exchange places
@@ -97,10 +101,12 @@ call() {
 }
 
 # expect METHOD URL STATUS BODY [CURL_ARGS...]: fails loudly unless the response has STATUS and its body contains BODY.
+# Tokens go on curl's command line: fine on the presenter's own machine.
 expect() {
   local method=$1 url=$2 status=$3 body=$4
   shift 4
   call "$method" "$url" "$@"
+  echo "  $method $url -> $STATUS"
   if [ "$STATUS" != "$status" ] || [[ "$BODY" != *"$body"* ]]; then
     {
       echo "FAIL $method $url"
@@ -422,6 +428,121 @@ step_communication() {
     sleep 1
   done
   die "no BookingConfirmed event for Booking $booking within ${EVENT_TIMEOUT}s"
+}
+
+# Prints the value of a token variable, or fails naming it.
+token() {
+  local value=${!1:-}
+  [ -n "$value" ] || die "set $1 (see the header of scripts/demo.sh)"
+  printf '%s' "$value"
+}
+
+# spec_lists PATH METHOD STATUS: fails unless openapi.yaml lists STATUS for METHOD on PATH.
+spec_lists() {
+  awk -v p="  $1:" -v m="    $2:" -v s="        '$3':" '
+    $0 == p { inpath = 1; next }
+    /^[^ ]/ || /^  [^ ]/ { inpath = 0 }
+    inpath && $0 == m { inop = 1; next }
+    /^    [^ ]/ { inop = 0 }
+    inpath && inop && $0 == s { found = 1 }
+    END { exit !found }' "$ROOT/openapi.yaml" || die "openapi.yaml lists no $3 for $2 $1"
+  echo "  openapi.yaml lists $3 for $2 $1"
+}
+
+VENUE='{"name":"Demo Hall","address":{"street":"Rua de Passos Manuel 137","postalCode":"4000-385","city":"Porto"},"coordinates":{"latitude":41.15,"longitude":-8.6},"capacity":500,"area":800,"pricePerDay":"1500.00","type":"auditorium","images":[],"equipment":[],"rooms":[]}'
+
+# submitVenue as the Venue Manager; leaves the Venue's id in $VENUE_ID.
+submit_venue() {
+  local vm
+  vm=$(token DEMO_VENUE_MANAGER_TOKEN)
+  expect POST "$LOCAL_PUBLIC_URL/venues" 201 '"venueManagerId"' \
+    -H "authorization: Bearer $vm" -H 'content-type: application/json' --data "$VENUE"
+  VENUE_ID=$(json 'd.id ?? ""')
+  [ -n "$VENUE_ID" ] || die "submitVenue answered no id"
+}
+
+# requestBooking for a new Event, as Events on the internal listener; leaves the Event's id in $EVENT_ID.
+request_booking() {
+  EVENT_ID=$(uuid)
+  expect POST "$LOCAL_INTERNAL_URL/bookings" 201 '"amount"' -H 'x-service-name: events' -H 'content-type: application/json' \
+    --data "{\"eventId\":\"$EVENT_ID\",\"promoterId\":\"$(uuid)\",\"venueId\":\"$VENUE_ID\",\"firstDay\":\"2030-06-10\",\"lastDay\":\"2030-06-11\"}"
+}
+
+step_ops() {
+  local vm
+  vm=$(token DEMO_VENUE_MANAGER_TOKEN)
+  submit_venue
+  expect GET "$LOCAL_INTERNAL_URL/venues/$VENUE_ID" 200 "\"id\":\"$VENUE_ID\"" -H 'x-service-name: events'
+  request_booking
+  expect GET "$LOCAL_PUBLIC_URL/venues/$VENUE_ID/availability?firstDay=2030-06-10&lastDay=2030-06-12" 200 \
+    '"takenDays":["2030-06-10"' -H "authorization: Bearer $vm"
+}
+
+# I5: run from a fresh clone started with a single `docker compose up`; down and up keep the data.
+step_compose() {
+  submit_venue
+  { compose down && compose up -d --wait; } || die "docker compose down/up failed"
+  until_true 30 'Places to answer again' curl -s -o /dev/null --max-time 2 "$LOCAL_INTERNAL_URL/health/live"
+  expect GET "$LOCAL_INTERNAL_URL/venues/$VENUE_ID" 200 "\"id\":\"$VENUE_ID\"" -H 'x-service-name: events'
+}
+
+# Each answered status must be one openapi.yaml lists for the operation; bodies are checked by their fields.
+step_openapi() {
+  expect GET "$LOCAL_INTERNAL_URL/venues" 200 '[' -H 'x-service-name: events'
+  spec_lists /venues get "$STATUS"
+  expect GET "$LOCAL_INTERNAL_URL/venues/$(uuid)" 404 '"status":404' -H 'x-service-name: events'
+  spec_lists '/venues/{venueId}' get "$STATUS"
+  [[ $BODY == *'"type":'* && $BODY == *'"title":'* ]] || die "getVenue's 404 is not a Problem: $BODY"
+}
+
+step_security() {
+  local wrong
+  wrong=$(token DEMO_WRONG_ROLE_TOKEN)
+  token DEMO_VENUE_MANAGER_TOKEN >/dev/null
+  expect POST "$LOCAL_PUBLIC_URL/venues" 401 '"status":401' -H 'content-type: application/json' --data "$VENUE"
+  expect POST "$LOCAL_PUBLIC_URL/venues" 403 '"status":403' \
+    -H "authorization: Bearer $wrong" -H 'content-type: application/json' --data "$VENUE"
+  submit_venue
+}
+
+# The Event's Bookings are gone.
+bookings_gone() { call GET "$LOCAL_INTERNAL_URL/bookings?eventId=$EVENT_ID" -H 'x-service-name: events' && [ "$BODY" = '[]' ]; }
+
+# Plays G2: publishes EventCancelled on `events`; Places' queue g5.event-cancelled removes the Booking.
+step_event() {
+  submit_venue
+  request_booking
+  expect GET "$LOCAL_INTERNAL_URL/bookings?eventId=$EVENT_ID" 200 "\"eventId\":\"$EVENT_ID\"" -H 'x-service-name: events'
+  local message
+  message="{\"messageId\":\"$(uuid)\",\"type\":\"EventCancelled\",\"occurredAt\":\"$(date -u +%Y-%m-%dT%H:%M:%SZ)\",\"schemaVersion\":1,\"payload\":{\"eventId\":\"$EVENT_ID\"}}"
+  rabbit POST exchanges/%2F/events/publish \
+    "{\"properties\":{\"content_type\":\"application/json\"},\"routing_key\":\"EventCancelled\",\"payload\":\"${message//\"/\\\"}\",\"payload_encoding\":\"string\"}"
+  [[ $BODY == *'"routed":true'* ]] || die "EventCancelled was routed to no queue: $BODY"
+  echo '  published EventCancelled on exchange events'
+  until_true "$EVENT_TIMEOUT" 'Places to remove the Booking' bookings_gone
+  expect GET "$LOCAL_INTERNAL_URL/bookings?eventId=$EVENT_ID" 200 '[]' -H 'x-service-name: events'
+}
+
+step_ci() {
+  local run issues prs
+  # I7: the latest run on main is green.
+  run=$(gh run list --workflow ci.yml --branch main --limit 1 --json databaseId,conclusion \
+    --jq '.[0] | select(.conclusion == "success") | .databaseId') || die "gh could not list the CI runs"
+  [ -n "$run" ] || die "the latest CI run on main is not green"
+  gh run view "$run" || die "gh could not open run $run"
+  # ci.yml is the gate: a failed run is a failing test, coverage below 50%, lint or the secret scan.
+  run=$(gh run list --workflow ci.yml --status failure --limit 1 --json databaseId --jq '.[0].databaseId // empty') ||
+    die "gh could not list the CI runs"
+  [ -n "$run" ] || die "no failed CI run"
+  gh run view "$run" || die "gh could not open run $run"
+  command -v gitleaks >/dev/null || die "gitleaks is not installed"
+  (cd "$ROOT" && gitleaks git --no-banner --redact) || die "the secret scan found a secret in the git history"
+  issues=$(gh issue list --state all --limit 10) || die "gh could not list the issues"
+  [ -n "$issues" ] || die "no issues"
+  echo "$issues"
+  prs=$(gh pr list --state merged --limit 10) || die "gh could not list the pull requests"
+  [ -n "$prs" ] || die "no merged pull requests"
+  echo "$prs"
 }
 
 step_integrated() {
