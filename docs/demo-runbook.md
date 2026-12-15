@@ -29,7 +29,7 @@ Time spent fixing setup counts against the 20-minute slot (`docs/project-grading
 
 ### 3. Integrated stack (`integrated`) — start T-20 min
 
-- [ ] Pull `FEUP-DevOps-26-27/group4` (with `integration/g5.yaml` at our Delivery 2 tag and `REVIEWS_URL` set) and start Compose project `dcn-integration` (`docker compose -p dcn-integration -f compose.integration.yaml up -d`).
+- [ ] Pull `FEUP-DevOps-26-27/group4` (with [integration/g5.yaml](https://github.com/FEUP-DevOps-26-27/group4/blob/main/integration/g5.yaml) at our Delivery 2 tag and `REVIEWS_URL` set) and start Compose project `dcn-integration` (`docker compose -p dcn-integration -f compose.integration.yaml up -d`).
 - [ ] Avoid the `localhost:8080` port collision with local Nginx: run `dcn-integration` on a second presenter laptop, or bind G4's Gateway to a different host port and export `DEMO_INTEGRATED_URL`.
 - [ ] Confirm every service in `dcn-integration` is running (`docker compose -p dcn-integration ps`).
 
