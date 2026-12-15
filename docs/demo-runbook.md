@@ -19,6 +19,15 @@ Time spent fixing setup counts against the 20-minute slot (`docs/project-grading
   - G4 AWS Gateway (`https://lo3ybtubmd.execute-api.eu-north-1.amazonaws.com`) routes `/venues` to our public host.
   - G1 Reviews (`https://reviews-service-fhmv.onrender.com/api/v1/ratings/venues`) answers `200` (warm up Render free tier before the slot).
 
+- [ ] Confirm G2 can still reach Places from its production EC2. Ask G2 to run the following check there and confirm `200`. From a machine outside the allowlist, the same request must return `403`.
+
+  ```sh
+  curl -sS -o /dev/null -w '%{http_code}\n' -H 'X-Service-Name: events' \
+    https://places-internal.16-170-80-134.sslip.io/venues
+  ```
+
+  [G2's address is auto-assigned](groups/2026-12-15-g2-to-g5.md). Before a planned stop/start, coordinate with G2 and remove the old IP from the active Caddy allowlist before release. If it has already changed, remove the old IP immediately. Confirm the new IP with G2, update `Caddyfile`, redeploy and ensure Caddy has loaded the change. Repeat both checks.
+
 ### 2. Local stack (`local`) — start T-30 min
 
 - [ ] Start from a fresh clone of this repository with `.env` copied from `.env.example` (never committed) and `REVIEWS_URL=https://reviews-service-fhmv.onrender.com` set.

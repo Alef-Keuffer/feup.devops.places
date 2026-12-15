@@ -81,14 +81,22 @@ Decisions recorded as ADRs:
     - G3: G4's shared Compose;
     - the three stacks and which rubric item each shows;
     - the production topology with its two hosts and the allowlist.
-14. **Messages, drafted in `docs/groups/drafts/`.**
-    - `g5-to-g4.md`: the `system.logs` decline, the [integration/g5.yaml](https://github.com/FEUP-DevOps-26-27/group4/blob/main/integration/g5.yaml) PR, their README's wrong link to our OpenAPI, and `g5Url` to follow.
-    - `g5-to-g2.md`: the two hosts for #68, whether `51.21.190.127` is an Elastic IP, B12 fixed, and the scenario.
-    - `g5-to-g3.md`: the internal host for Ticketing, whether `13.53.98.231` is an Elastic IP, and Billing's fields matching.
+14. **Messages to the other groups.**
+    - [Message to G4](../groups/2026-12-15-g5-to-g4.md): the `system.logs` decline, the [integration/g5.yaml](https://github.com/FEUP-DevOps-26-27/group4/blob/main/integration/g5.yaml) PR, their README's wrong link to our OpenAPI, and `g5Url` to follow.
+    - [Message to G2](../groups/2026-12-15-g5-to-g2.md): the two hosts for #68, whether `51.21.190.127` is an Elastic IP, B12 fixed, and the scenario.
+    - [Message to G3](../groups/2026-12-15-g5-to-g3.md): the internal host for Ticketing, whether `13.53.98.231` is an Elastic IP, and Billing's fields matching.
     - Nothing to G1.
 
     The URLs follow in short messages once production is up.
 15. **Tickets are `ready-for-agent` and all assigned to Alef Keuffer, except creating the AWS account and handing the agent its credentials, which is `ready-for-human`** (it needs a card, phone verification and MFA; an agent provisions the instance with the AWS CLI). The user declined to split them across members. Risk: I8 requires every member to have commits, and Sergio has none while Al Mahmud has one. This record leaves that risk with the user.
+
+## Since the session
+
+On 2026-12-15 we sent the three messages in decision 14 as files in the WhatsApp group for all DevOps members. [G2 replied privately on WhatsApp](../groups/2026-12-15-g2-to-g5.md) to all three points. The reply confirms receipt of the internal URL, which the original file left for a follow-up.
+
+- **Production access (decisions 1 and 2).** G2 set `PLACES_API_URL` to `https://places-internal.16-170-80-134.sslip.io` and received `200` for `GET /venues` with `X-Service-Name: events` from its EC2. Its auto-assigned address `51.21.190.127` survives a reboot but can change after a stop/start. G2 plans to avoid that and give advance notice. Keep the allowlist and recheck access before the demo (ADR-0011 and [runbook](../demo-runbook.md)). G3's address status remains open.
+- **B12 (ADR-0009).** G2's local stack now builds `4cd0b9f` and connects Places as `g5-places`. This confirms that #115 removed the need for `dcn_admin`.
+- **Scenario (decision 7, ADR-0013).** G2 agreed to the six steps. Keep the explicit Event publication in `scripts/demo.sh` because cancelling a draft Event's Booking only clears its Venue (#133). The production rehearsal is tracked separately in #165.
 
 ## For the report
 
@@ -106,6 +114,11 @@ Edits to apply in the Delivery 2 report:
 - **Data management (A3):** name the cached Rating from G1 as the demo's piece of data from another service, and say how it arrives (`refreshRatings` calls `GET /api/v1/ratings/venues`).
 - **New appendix "Rubric evidence" (all 20 items):** the table of decision 11.
 - `openapi.yaml` needs no edit.
+
+### Follow-up from G2 on 2026-12-15
+
+- In `report/4c-integration.md`, “Production topology, two hosts, and IP allowlist”, replace the pending question for G2 with its successful production `GET /venues` and the auto-assigned address. Keep G3's status open pending its reply.
+- In `report/8-security.md`, “Threats and mitigations”, update the peer IP change row with G2's advance notice, prompt removal of the released IP, confirmation of the replacement and repeat checks for `200` from G2 and `403` from outside the allowlist. Include the risk that a stale entry grants access to the next holder of the address.
 
 ## Implementation (for the tickets)
 

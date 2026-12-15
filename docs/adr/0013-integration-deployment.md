@@ -13,9 +13,9 @@ By 2026-12-15 every peer group had deployed:
 - **G1 Reviews** runs on Render (`https://reviews-service-fhmv.onrender.com`).
 - **G2 Events** runs on EC2 behind Caddy at `https://51-21-190-127.sslip.io` (G2 PR #80).
 - **G3 Tickets and Billing** run on EC2 at `https://ticketing.13-53-98-231.sslip.io` and `https://billing.13-53-98-231.sslip.io` (group3 PRs #80, #87).
-- **G4's AWS Gateway** routes to all three (group4 `dcn_architecture/cdk.json`, PR #51). It still points `g5Url` at the placeholder `https://g5.example.com`.
+- **G4's AWS Gateway** routes to all three (group4 `dcn_architecture/cdk.json`, PR #51). At the time of the decision, `g5Url` pointed at the placeholder `https://g5.example.com`.
 
-G2 is waiting on a Places URL (G2 issue #68), as is G4's `g5Url`. G2 calls `GET /venues`, `GET /venues/{id}`, `POST /bookings`, `GET /bookings` and `DELETE /bookings/{id}` (G2 `services/event-service/src/adapters/clients/places-client.ts`). G3 Ticketing calls `GET /venues/{placeId}` with `X-Service-Name: tickets` (group3 `services/apps/ticketing/src/events/upstream.client.ts`). All of these go to our internal listener, `:3001` behind Nginx `:8081`. Separately, group4 merged `compose.integration.yaml`, which builds every group's service, Places included, from its own repository at a pinned commit (group4 PR #52, [integration/g5.yaml](https://github.com/FEUP-DevOps-26-27/group4/blob/main/integration/g5.yaml)). No organisation-level shared deployment repository exists.
+At the time of the decision, G2 needed our internal URL (G2 issue #68) and G4 needed our public URL. G2 calls `GET /venues`, `GET /venues/{id}`, `POST /bookings`, `GET /bookings` and `DELETE /bookings/{id}` (G2 `services/event-service/src/adapters/clients/places-client.ts`). G3 Ticketing calls `GET /venues/{placeId}` with `X-Service-Name: tickets` (group3 `services/apps/ticketing/src/events/upstream.client.ts`). All of these go to our internal listener, `:3001` behind Nginx `:8081`. Separately, group4 merged `compose.integration.yaml`, which builds every group's service, Places included, from its own repository at a pinned commit (group4 PR #52, [integration/g5.yaml](https://github.com/FEUP-DevOps-26-27/group4/blob/main/integration/g5.yaml)). No organisation-level shared deployment repository exists.
 
 ## Decision
 
@@ -49,6 +49,7 @@ The end-to-end scenario is the Venue Manager cancelling a Booking, which reaches
 
 ## Consequences
 
+- On 2026-12-15 [G2 confirmed](../groups/2026-12-15-g2-to-g5.md) that production `PLACES_API_URL` points to `https://places-internal.16-170-80-134.sslip.io`. Their EC2 received `200` for `GET /venues` with `X-Service-Name: events`. G2 also agreed to the six-step cancellation flow. The production rehearsal (#165) will check the Booking and Billing steps across the live services.
 - G2 is shown in production with a real token from G4's Users service. G1 runs against every group's live deployment, and G3 is shown with G4's shared Compose. The report states which stack each rubric item uses, and `scripts/demo.sh plan` prints the same split from the code.
 - The scenario now depends on four deployments staying up: G4's AWS Gateway, G4's Amazon MQ, G2's EC2 and G3's EC2. A scheduled workflow (`demo-smoke.yml`) runs `scripts/demo.sh rehearse` against production every day until 2026-12-21, so a broken peer shows up before the demo.
 - The internal listener is on the internet, and an IP allowlist is all that protects it. ADR-0011 records the risk and the upgrade path.
