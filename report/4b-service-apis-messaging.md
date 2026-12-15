@@ -182,7 +182,7 @@ Figure \ref{fig:architecture} draws Places as it is deployed, and every REST cal
     rest/.style={-{Stealth[length=2.2mm]}},
     msg/.style={-{Stealth[length=2.2mm]}, dashed},
     lbl/.style={font=\scriptsize\ttfamily, align=center, fill=white, inner sep=1pt}]
-  \node[box] (client) at (-5.8,9) {Promoter or\\Venue Manager};
+  \node[box] (person) at (-5.8,9) {Promoter or\\Venue Manager};
   \node[box] (gateway) at (-5.8,6) {Gateway\\(G4)};
   \node[box] (users) at (-5.8,3.6) {Users\\(G4)};
   \node[box] (tickets) at (-1.8,9) {Tickets\\(G3)};
@@ -200,7 +200,7 @@ Figure \ref{fig:architecture} draws Places as it is deployed, and every REST cal
   \node[box] (reviews) at (3.7,0.6) {Reviews\\(G1)};
 
   % Synchronous REST calls
-  \draw[rest] (client) -- node[lbl] {POST /users/login\\/venues, /venues/\{venueId\}/\ldots} (gateway);
+  \draw[rest] (person) -- node[lbl] {POST /users/login\\/venues, /venues/\{venueId\}/\ldots} (gateway);
   \draw[rest] (gateway) -- node[lbl] {POST /users/login} (users);
   \draw[rest] (gateway) -- node[lbl, above=1pt] {/venues,\\/venues/\{venueId\}/\ldots} (nginx);
   \draw[rest] (tickets.south) -- node[lbl] {GET /venues/\{venueId\}} (nginx.north west);
@@ -208,6 +208,7 @@ Figure \ref{fig:architecture} draws Places as it is deployed, and every REST cal
   \node[lbl, anchor=north] at (2.7,8.85) {GET /venues\\GET /venues/\{venueId\}\\POST /bookings\\GET /bookings?eventId=\{eventId\}\\DELETE /bookings/\{bookingId\}};
   \draw[rest] (nginx) -- (p1);
   \draw[rest] (nginx) -- (p2);
+  \node[lbl] at (0,4.75) {every\\route};
   \draw[rest] (places) -- node[lbl] {SQL} (pg);
   \draw[rest] (places.west) -- node[lbl, above=1pt] {GET /.well-known/\\jwks.json} (users);
   \draw[rest] (places.south east) -- node[lbl, pos=0.7] {GET /api/v1/\\ratings/venues} (reviews.north west);
