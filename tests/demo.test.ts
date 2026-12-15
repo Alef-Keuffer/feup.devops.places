@@ -3,11 +3,26 @@ import http, { type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterEach, describe, expect, it } from 'vitest';
 
-// The runbook order of record decision 4 (docs/grilling/2026-12-15-integration-and-demo.md), with the
-// framework's own `health` check before the local checks.
-const RUNBOOK_ORDER = [
-  'scenario', 'health', 'ops', 'openapi', 'security', 'event', 'r1', 'r2', 'traffic', 'o2', 'ci',
-  'diagram', 'data', 'communication', 'tokens', 'integrated',
+// The runbook of record decision 4 (docs/grilling/2026-12-15-integration-and-demo.md), in its order, with
+// the stack and rubric item of each step (docs/project-grading-rubric.md, "Final demo"). The framework's
+// own `health` check sits before the local checks.
+const RUNBOOK = [
+  ['scenario', 'prod', 'G1,G2'],
+  ['health', 'local', '-'],
+  ['ops', 'local', 'I1,A2'],
+  ['openapi', 'local', 'I2'],
+  ['security', 'local', 'I3'],
+  ['event', 'local', 'I6'],
+  ['r1', 'local', 'R1'],
+  ['r2', 'local', 'R2'],
+  ['traffic', 'local', 'O1'],
+  ['o2', 'local', 'O2'],
+  ['ci', 'local', 'I7,I4,I8'],
+  ['diagram', 'local', 'A1'],
+  ['data', 'local', 'A3'],
+  ['communication', 'local', 'A4'],
+  ['tokens', 'local', 'A5'],
+  ['integrated', 'integrated', 'G3'],
 ];
 
 // A port nothing listens on: the stack behind it is down.
@@ -38,8 +53,8 @@ afterEach(async () => {
   await Promise.all(servers.splice(0).map((s) => new Promise((r) => s.close(r))));
 });
 
-/** A fake local stack whose internal listener answers `/health/live` with the given status and body. */
-async function fakeStack(status: number, body: string): Promise<string> {
+/** A fake listener that answers `/health/live` with the given status and body, and 404 elsewhere. */
+async function fakeListener(status: number, body: string): Promise<string> {
   const server = http.createServer((req, res) => {
     res.writeHead(req.url === '/health/live' ? status : 404, { 'content-type': 'application/json' });
     res.end(req.url === '/health/live' ? body : '{}');
@@ -49,28 +64,40 @@ async function fakeStack(status: number, body: string): Promise<string> {
   return `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
 }
 
+/** A fake local stack: its internal listener answers `/health/live` as given, its public listener is up. */
+async function fakeStack(status: number, body: string): Promise<Record<string, string>> {
+  return {
+    DEMO_LOCAL_INTERNAL_URL: await fakeListener(status, body),
+    DEMO_LOCAL_PUBLIC_URL: await fakeListener(404, '{}'),
+  };
+}
+
 describe('demo.sh plan', () => {
   it('prints every step in the rubric demo order, with its stack and rubric item', async () => {
     const { code, stdout } = await demo(['plan']);
     expect(code).toBe(0);
     const rows = planRows(stdout);
-    expect(rows.map((r) => r[0])).toEqual(RUNBOOK_ORDER);
-    expect(rows.find((r) => r[0] === 'scenario')?.slice(1, 3)).toEqual(['prod', 'G1,G2']);
-    expect(rows.find((r) => r[0] === 'health')?.slice(1, 3)).toEqual(['local', '-']);
-    expect(rows.find((r) => r[0] === 'integrated')?.slice(1, 3)).toEqual(['integrated', 'G3']);
+    expect(rows.map((r) => r.slice(0, 3))).toEqual(RUNBOOK);
   });
 });
 
 describe('demo.sh <step>', () => {
   it('passes the health step when the local stack answers as expected', async () => {
-    const url = await fakeStack(200, '{"status":"ok"}');
-    const { code, stdout } = await demo(['health'], { DEMO_LOCAL_INTERNAL_URL: url });
+    const stack = await fakeStack(200, '{"status":"ok"}');
+    const { code, stdout } = await demo(['health'], stack);
     expect(stdout).toContain('PASS health');
     expect(code).toBe(0);
   });
 
   it('refuses to run, naming the stack, when that stack is down', async () => {
-    const { code, stderr } = await demo(['health'], { DEMO_LOCAL_INTERNAL_URL: DOWN_URL });
+    const { code, stderr } = await demo(['health'], { DEMO_LOCAL_INTERNAL_URL: DOWN_URL, DEMO_LOCAL_PUBLIC_URL: DOWN_URL });
+    expect(code).not.toBe(0);
+    expect(stderr).toContain("stack 'local' is not up");
+  });
+
+  it('refuses a local step when only the public listener is down', async () => {
+    const stack = await fakeStack(200, '{"status":"ok"}');
+    const { code, stderr } = await demo(['health'], { ...stack, DEMO_LOCAL_PUBLIC_URL: DOWN_URL });
     expect(code).not.toBe(0);
     expect(stderr).toContain("stack 'local' is not up");
   });
@@ -82,8 +109,8 @@ describe('demo.sh <step>', () => {
   });
 
   it('fails loudly, showing expected against actual, when the assertion fails', async () => {
-    const url = await fakeStack(503, '{"status":"unavailable"}');
-    const { code, stderr } = await demo(['health'], { DEMO_LOCAL_INTERNAL_URL: url });
+    const stack = await fakeStack(503, '{"status":"unavailable"}');
+    const { code, stderr } = await demo(['health'], stack);
     expect(code).not.toBe(0);
     expect(stderr).toMatch(/expected: 200 .*"status":"ok"/);
     expect(stderr).toMatch(/actual: {3}503 .*"status":"unavailable"/);
@@ -98,13 +125,13 @@ describe('demo.sh <step>', () => {
 
 describe('demo.sh rehearse', () => {
   it('runs only the steps marked safe to repeat', async () => {
-    const url = await fakeStack(200, '{"status":"ok"}');
+    const stack = await fakeStack(200, '{"status":"ok"}');
     const plan = await demo(['plan']);
     const safe = planRows(plan.stdout).filter((r) => r[3] === 'yes').map((r) => r[0]);
     expect(safe).toContain('health');
-    expect(safe.length).toBeLessThan(RUNBOOK_ORDER.length);
+    expect(safe.length).toBeLessThan(RUNBOOK.length);
 
-    const { code, stdout } = await demo(['rehearse'], { DEMO_LOCAL_INTERNAL_URL: url });
+    const { code, stdout } = await demo(['rehearse'], stack);
     expect(code).toBe(0);
     expect([...stdout.matchAll(/^RUN (\S+)/gm)].map((m) => m[1])).toEqual(safe);
   });

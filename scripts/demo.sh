@@ -7,12 +7,14 @@
 #
 # Each step runs on one stack, takes its URLs from that stack, and refuses to run when the stack is down.
 # Stack URLs (override with the environment):
-#   local       DEMO_LOCAL_INTERNAL_URL (default http://localhost:8081)
+#   local       DEMO_LOCAL_PUBLIC_URL (default http://localhost:8080) and
+#               DEMO_LOCAL_INTERNAL_URL (default http://localhost:8081); both must answer
 #   prod        DEMO_PROD_URL (no default until the production hosts exist)
 #   integrated  DEMO_INTEGRATED_URL (no default)
 # Works with macOS's bash 3.2: no associative arrays, no mapfile.
 set -euo pipefail
 
+LOCAL_PUBLIC_URL=${DEMO_LOCAL_PUBLIC_URL:-http://localhost:8080}
 LOCAL_INTERNAL_URL=${DEMO_LOCAL_INTERNAL_URL:-http://localhost:8081}
 PROD_URL=${DEMO_PROD_URL:-}
 INTEGRATED_URL=${DEMO_INTEGRATED_URL:-}
@@ -48,17 +50,19 @@ rows() { printf '%s\n' "$STEPS" | sed '/^[[:space:]]*$/d'; }
 # Prints the row of one step, or fails.
 row() { rows | awk -v s="$1" '$1 == s { print; found = 1 } END { exit !found }'; }
 
-# Fails, naming the stack, unless the stack answers HTTP at its URL.
+# Fails, naming the stack, unless the stack answers HTTP at each of its URLs.
 require_stack() {
-  local stack=$1 url
+  local stack=$1 urls url
   case $stack in
-    local) url=$LOCAL_INTERNAL_URL/health/live ;;
-    prod) url=$PROD_URL ;;
-    integrated) url=$INTEGRATED_URL ;;
+    local) urls="$LOCAL_PUBLIC_URL/ $LOCAL_INTERNAL_URL/health/live" ;;
+    prod) urls=$PROD_URL ;;
+    integrated) urls=$INTEGRATED_URL ;;
     *) die "unknown stack '$stack'" ;;
   esac
-  [ -n "$url" ] || die "stack '$stack' is not up: its URL is not set (see the header of scripts/demo.sh)"
-  curl -s -o /dev/null --max-time 5 "$url" || die "stack '$stack' is not up: nothing answers at $url"
+  [ -n "$urls" ] || die "stack '$stack' is not up: its URL is not set (see the header of scripts/demo.sh)"
+  for url in $urls; do
+    curl -s -o /dev/null --max-time 5 "$url" || die "stack '$stack' is not up: nothing answers at $url"
+  done
 }
 
 # expect METHOD URL STATUS BODY: fails loudly unless the response has STATUS and its body contains BODY.
