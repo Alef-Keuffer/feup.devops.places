@@ -18,11 +18,11 @@ The roles are `client`, `promoter`, `venue-manager` and `admin`. Places checks t
 
 | Operation | Endpoint | Allowed | Otherwise |
 |-----------------------|-------------------------------------------------|-----------------------------------------|------------|
-| `searchVenues` | `GET /venues` | Any user with a valid token, or Events (internal listener) | `401` |
+| `searchVenues` | `GET /venues` | Any user with a valid token, or Events (internal listener) | `401`; `403` for Tickets |
 | `getVenue` | `GET /venues/{venueId}` | Any user with a valid token, Events, Tickets | `401` |
 | `checkAvailability` | `GET /venues/{venueId}/availability` | Any user with a valid token | `401`; `403` for a service |
 | `submitVenue` | `POST /venues` | Role `venue-manager` | `401`; `403` for another role or a service |
-| `updateVenue`, `deleteVenue`, `unlistVenue`, `relistVenue` | `PATCH`, `DELETE /venues/{venueId}`, `POST .../unlist`, `POST .../relist` | Role `venue-manager`, and `sub` equals the Venue's `venueManagerId` | `401`; `403` for another role, another manager or a service; `404` for no such Venue |
+| `updateVenue`, `deleteVenue`, `unlistVenue`, `relistVenue` | `PATCH`, `DELETE /venues/{venueId}`, `POST .../unlist`, `POST .../relist` | Role `venue-manager`, and `sub` equals the Venue's `venueManagerId` | `401`; `403` for another role, another Venue Manager or a service; `404` for no such Venue |
 | `listVenueBookings`, `cancelVenueBooking` | `GET /venues/{venueId}/bookings`, `DELETE /venues/{venueId}/bookings/{bookingId}` | Same as the row above | Same |
 | `requestBooking`, `findEventBooking`, `cancelBooking` | `POST /bookings`, `GET /bookings?eventId=`, `DELETE /bookings/{bookingId}` | Events only (`X-Service-Name: events`), internal listener only | `404` on the public listener; `401` or `403` on the internal one |
 

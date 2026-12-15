@@ -30,7 +30,7 @@ Time spent fixing setup counts against the 20-minute slot (`docs/project-grading
 ### 1. Production stack (`prod`) — check T-60 min
 
 - [ ] Confirm the overnight `demo-smoke.yml` workflow run on GitHub Actions is green.
-- [ ] Verify the EC2 `t3.small` host (`i-04db750d86a49cf2f`, `eu-north-1`, Elastic IP `16.170.80.134`) is running the Delivery 2 tag (deployed with `./scripts/deploy.sh ec2-user@places.16-170-80-134.sslip.io delivery-2`; SSH `ssh -i ~/.ssh/id_ed25519 ec2-user@16.170-80-134`, checkout at `~/feup.devops.places`, `.env` mode `600` on host only with `PROD_RABBITMQ_URL`, `PROD_REVIEWS_URL`, `PUBLIC_HOST`, `INTERNAL_HOST`).
+- [ ] Verify the EC2 `t3.small` host (`i-04db750d86a49cf2f`, `eu-north-1`, Elastic IP `16.170.80.134`) is running the Delivery 2 tag (deployed with `./scripts/deploy.sh ec2-user@places.16-170-80-134.sslip.io delivery-2`; SSH `ssh -i ~/.ssh/id_ed25519 ec2-user@16.170.80.134`, checkout at `~/feup.devops.places`, `.env` mode `600` on host only with `PROD_RABBITMQ_URL`, `PROD_REVIEWS_URL`, `PUBLIC_HOST`, `INTERNAL_HOST`).
 - [ ] Confirm all five production containers (`postgres`, `places-1`, `places-2`, `nginx`, `caddy`) are up and healthy.
 - [ ] Confirm production endpoints and peer wiring:
   - Public host (`PUBLIC_HOST` / G4 `g5Url`): `https://places.16-170-80-134.sslip.io`.
