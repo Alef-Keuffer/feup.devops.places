@@ -1,6 +1,6 @@
 # Security design and implementation
 
-Places validates the user's signed token itself and checks the user's role (ADR-0011, which supersedes ADR-0008). This section describes that design. The *Identity and access* subsection of the REST API section still describes delivery 1's design, in which the Gateway forwards `X-User-Id` and Places takes no roles, and must be brought in line with this one.
+Places validates the user's signed token itself and checks the user's role (ADR-0011, which supersedes ADR-0008). This section describes that design.
 
 ## Authentication
 
