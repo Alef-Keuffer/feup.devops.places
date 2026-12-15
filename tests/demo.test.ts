@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import http, { type Server } from 'node:http';
@@ -52,8 +52,10 @@ function demo(args: string[], env: Record<string, string> = {}): Promise<Run> {
 }
 
 const servers: Server[] = [];
+const tempDirs: string[] = [];
 afterEach(async () => {
   await Promise.all(servers.splice(0).map((s) => new Promise((r) => s.close(r))));
+  for (const dir of tempDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
 /** A fake listener that answers `/health/live` with the given status and body, and 404 elsewhere. */
@@ -174,6 +176,7 @@ async function localStack(internal: Handler = () => [404, {}]): Promise<Record<s
  */
 function fakeDocker(ps: string, services = ''): Record<string, string> {
   const dir = mkdtempSync(join(tmpdir(), 'fake-docker-'));
+  tempDirs.push(dir);
   const log = join(dir, 'calls');
   writeFileSync(join(dir, 'ps'), ps);
   writeFileSync(join(dir, 'services'), services);
@@ -215,10 +218,8 @@ describe('demo.sh diagram (A1)', () => {
 });
 
 describe('demo.sh integrated (G3)', () => {
-  const up = { DEMO_INTEGRATED_URL: '' };
-
   it("refuses to run when G4's integrated stack is not up", async () => {
-    const env = { ...up, DEMO_INTEGRATED_URL: await fakeListener(404, '{}'), ...fakeDocker('') };
+    const env = { DEMO_INTEGRATED_URL: await fakeListener(404, '{}'), ...fakeDocker('') };
     const { code, stderr } = await demo(['integrated'], env);
     expect(code).not.toBe(0);
     expect(stderr).toContain("stack 'integrated' is not up");
@@ -272,6 +273,20 @@ describe('demo.sh data (A3)', () => {
     const { code, stderr } = await demo(['data'], { ...stack, DEMO_REVIEWS_URL: await reviews() });
     expect(code).not.toBe(0);
     expect(stderr).toContain('4.5');
+  });
+
+  it('refuses to run when the stack fetches Ratings from nowhere', async () => {
+    const env = { ...(await localStack()), ...fakeDocker(''), DEMO_REVIEWS_URL: '' };
+    const { code, stderr } = await demo(['data'], env);
+    expect(code).not.toBe(0);
+    expect(stderr).toContain('REVIEWS_URL');
+  });
+
+  it('fails when G1 answers no list of Ratings', async () => {
+    const env = { ...(await localStack()), DEMO_REVIEWS_URL: await fakeHttp(() => [200, { error: 'x' }]) };
+    const { code, stderr } = await demo(['data'], env);
+    expect(code).not.toBe(0);
+    expect(stderr).toContain('no list of Ratings');
   });
 
   it('fails when no Venue rated at G1 exists on the stack', async () => {

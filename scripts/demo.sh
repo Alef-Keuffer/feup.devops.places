@@ -10,10 +10,11 @@
 #   local       DEMO_LOCAL_PUBLIC_URL (default http://localhost:8080) and
 #               DEMO_LOCAL_INTERNAL_URL (default http://localhost:8081); both must answer
 #   prod        DEMO_PROD_URL (no default until the production hosts exist)
-#   integrated  DEMO_INTEGRATED_URL (default http://localhost:8080, G4's Gateway) and the containers of
+#   integrated  DEMO_INTEGRATED_URL (default http://localhost:8080, G4's Gateway; set it empty to mark the
+#               stack down) and the containers of
 #               G4's Compose project dcn-integration
 # Other services the steps call:
-#   DEMO_REVIEWS_URL         G1 Reviews (default https://reviews-service-fhmv.onrender.com)
+#   DEMO_REVIEWS_URL         G1 Reviews (default: the REVIEWS_URL that container places-1 runs with)
 #   DEMO_USERS_URL           G4's Gateway in front of the Users service (default: the live AWS Gateway)
 #   DEMO_VENUE_MANAGER_EMAIL, DEMO_VENUE_MANAGER_PASSWORD, DEMO_PROMOTER_EMAIL, DEMO_PROMOTER_PASSWORD
 #                            the demo accounts at G4 (no default; never committed)
@@ -27,10 +28,11 @@ LOCAL_PUBLIC_URL=${DEMO_LOCAL_PUBLIC_URL:-http://localhost:8080}
 LOCAL_INTERNAL_URL=${DEMO_LOCAL_INTERNAL_URL:-http://localhost:8081}
 PROD_URL=${DEMO_PROD_URL:-}
 INTEGRATED_URL=${DEMO_INTEGRATED_URL-http://localhost:8080}
-REVIEWS_URL=${DEMO_REVIEWS_URL:-https://reviews-service-fhmv.onrender.com}
 USERS_URL=${DEMO_USERS_URL:-https://lo3ybtubmd.execute-api.eu-north-1.amazonaws.com}
 RABBITMQ_URL=${DEMO_LOCAL_RABBITMQ_URL:-http://localhost:15672}
-RABBITMQ_AUTH=${DEMO_RABBITMQ_USER:-places}:${DEMO_RABBITMQ_PASSWORD:-places}
+RABBITMQ_USER=${DEMO_RABBITMQ_USER:-places}
+RABBITMQ_PASSWORD=${DEMO_RABBITMQ_PASSWORD:-places}
+DEMO_QUEUE=g5.demo.communication
 EVENT_TIMEOUT=${DEMO_EVENT_TIMEOUT:-10}
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 
@@ -144,16 +146,24 @@ step_health() { expect GET "$LOCAL_INTERNAL_URL/health/live" 200 '{"status":"ok"
 step_diagram() {
   local compose="$ROOT/docker-compose.yml"
   show_services -f "$compose"
-  require_running "$(docker compose -f "$compose" config --services)"
+  local services
+  services=$(docker compose -f "$compose" config --services) || die "docker compose config: failed"
+  [ -n "$services" ] || die "docker-compose.yml lists no services"
+  require_running "$services"
 }
 
 step_data() {
-  local pair id average rating
-  echo "refreshRatings calls GET $REVIEWS_URL/api/v1/ratings/venues"
-  call GET "$REVIEWS_URL/api/v1/ratings/venues"
+  local reviews pairs pair id average rating
+  # The URL the running Places fetches from, so the step shows the call that brought the Rating.
+  reviews=${DEMO_REVIEWS_URL:-$(docker exec places-1 printenv REVIEWS_URL 2>/dev/null || true)}
+  [ -n "$reviews" ] ||
+    die "places-1 runs without REVIEWS_URL: set it in .env (G1: https://reviews-service-fhmv.onrender.com) and restart"
+  echo "refreshRatings calls GET $reviews/api/v1/ratings/venues"
+  call GET "$reviews/api/v1/ratings/venues"
   [ "$STATUS" = 200 ] || die "G1 answered $STATUS $BODY"
   echo "  -> $STATUS $BODY"
-  for pair in $(json 'd.map((r) => r.venueId + "=" + r.average).join(" ")'); do
+  pairs=$(json 'd.map((r) => r.venueId + "=" + r.average).join(" ")') || die "G1 answered no list of Ratings: $BODY"
+  for pair in $pairs; do
     id=${pair%%=*}
     average=${pair#*=}
     call GET "$LOCAL_INTERNAL_URL/venues/$id" -H 'X-Service-Name: events'
@@ -172,10 +182,11 @@ login() {
   local role=$1 email_var=$2 password_var=$3 roles
   [ -n "${!email_var:-}" ] && [ -n "${!password_var:-}" ] || die "set $email_var and $password_var (the demo's $role account)"
   # The body goes through stdin, so the password never shows in the process list.
-  call POST "$USERS_URL/users/login" -H 'content-type: application/json' --data-binary @- <<<"$(
-    EMAIL=${!email_var} PASSWORD=${!password_var} node -e \
-      'console.log(JSON.stringify({ email: process.env.EMAIL, password: process.env.PASSWORD }))'
-  )"
+  local body
+  body=$(EMAIL=${!email_var} PASSWORD=${!password_var} node -e \
+    'console.log(JSON.stringify({ email: process.env.EMAIL, password: process.env.PASSWORD }))') ||
+    die "could not build the login body"
+  call POST "$USERS_URL/users/login" -H 'content-type: application/json' --data-binary @- <<<"$body"
   [ "$STATUS" = 200 ] || die "login as ${!email_var}: $STATUS $BODY"
   roles=$(json '[].concat(JSON.parse(Buffer.from(d.access_token.split(".")[1], "base64url")).roles ?? []).join(",")')
   echo "${!email_var}: token carries roles=$roles"
@@ -187,17 +198,20 @@ step_tokens() {
   login promoter DEMO_PROMOTER_EMAIL DEMO_PROMOTER_PASSWORD
 }
 
+# rabbit_auth: curl's config for the broker login, read from stdin so the password stays out of argv.
+rabbit_auth() { printf 'user = "%s:%s"\n' "$RABBITMQ_USER" "$RABBITMQ_PASSWORD"; }
+
 # rabbit METHOD PATH [BODY]: calls the local broker's management API.
 rabbit() {
-  call "$1" "$RABBITMQ_URL/api/$2" -u "$RABBITMQ_AUTH" -H 'content-type: application/json' ${3:+-d "$3"}
+  call "$1" "$RABBITMQ_URL/api/$2" -K - -H 'content-type: application/json' ${3:+-d "$3"} <<<"$(rabbit_auth)"
   [[ $STATUS == 2?? ]] || die "RabbitMQ $1 /api/$2: $STATUS $BODY"
 }
 
 step_communication() {
-  local queue=g5.demo.communication venue booking day i
+  local queue=$DEMO_QUEUE venue booking day i
   # A queue of the demo's own, bound as G3 Billing's is, so the demo takes no event from a real consumer.
   rabbit PUT "queues/%2F/$queue" '{"durable":false,"auto_delete":false}'
-  trap 'curl -s -o /dev/null -u "$RABBITMQ_AUTH" -X DELETE "$RABBITMQ_URL/api/queues/%2F/g5.demo.communication"' EXIT
+  trap 'rabbit_auth | curl -s -o /dev/null -K - -X DELETE "$RABBITMQ_URL/api/queues/%2F/$DEMO_QUEUE"' EXIT
   rabbit POST "bindings/%2F/e/places/q/$queue" '{"routing_key":"BookingConfirmed"}'
 
   call GET "$LOCAL_INTERNAL_URL/venues" -H 'X-Service-Name: events'
@@ -217,7 +231,7 @@ step_communication() {
   for ((i = 0; i < EVENT_TIMEOUT; i++)); do
     rabbit POST "queues/%2F/$queue/get" '{"count":10,"ackmode":"ack_requeue_false","encoding":"auto"}'
     if [[ $BODY == *"$booking"* ]]; then
-      echo "  -> places/BookingConfirmed $(json "d.find((m) => m.payload.includes('$booking')).payload")"
+      echo "  -> places/BookingConfirmed $(BOOKING=$booking json 'd.find((m) => m.payload.includes(process.env.BOOKING)).payload')"
       return
     fi
     sleep 1
