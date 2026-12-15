@@ -1,0 +1,57 @@
+# Production override (ADR-0013 decision 1): PostgreSQL, two Places replicas, Nginx and Caddy.
+#   docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d
+# An override cannot delete base services, so the local broker and the observability stack
+# move to the `local-only` profile, which production never enables.
+# Only Caddy publishes ports: the internal listener is reachable only through Caddy's allowlist.
+
+x-places-prod: &places-prod
+  environment:
+    RABBITMQ_URL: ${PROD_RABBITMQ_URL}
+    LOKI_URL: ""
+    OTEL_EXPORTER_OTLP_ENDPOINT: ""
+  depends_on: !override
+    postgres:
+      condition: service_healthy
+
+services:
+  postgres:
+    ports: !reset []
+
+  places-1: *places-prod
+  places-2: *places-prod
+
+  nginx:
+    ports: !reset []
+
+  caddy:
+    image: caddy:2.10-alpine
+    restart: unless-stopped
+    environment:
+      PUBLIC_HOST: ${PUBLIC_HOST}
+      INTERNAL_HOST: ${INTERNAL_HOST}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      - nginx
+
+  rabbitmq:
+    profiles: [local-only]
+  rabbitmq-init:
+    profiles: [local-only]
+  prometheus:
+    profiles: [local-only]
+  loki:
+    profiles: [local-only]
+  tempo:
+    profiles: [local-only]
+  grafana:
+    profiles: [local-only]
+
+volumes:
+  caddy_data:
+  caddy_config:
