@@ -7,25 +7,24 @@
 #
 # Each step runs on one stack, takes its URLs from that stack, and refuses to run when the stack is down.
 # Stack URLs (override with the environment):
-#   local       DEMO_LOCAL_URL (default http://localhost:8080), DEMO_LOCAL_INTERNAL_URL (default http://localhost:8081)
-#   prod        DEMO_PROD_URL, DEMO_PROD_INTERNAL_URL (no default until the production hosts exist)
+#   local       DEMO_LOCAL_INTERNAL_URL (default http://localhost:8081)
+#   prod        DEMO_PROD_URL (no default until the production hosts exist)
 #   integrated  DEMO_INTEGRATED_URL (no default)
 # Works with macOS's bash 3.2: no associative arrays, no mapfile.
 set -euo pipefail
 
-LOCAL_URL=${DEMO_LOCAL_URL:-http://localhost:8080}
 LOCAL_INTERNAL_URL=${DEMO_LOCAL_INTERNAL_URL:-http://localhost:8081}
 PROD_URL=${DEMO_PROD_URL:-}
-PROD_INTERNAL_URL=${DEMO_PROD_INTERNAL_URL:-}
 INTEGRATED_URL=${DEMO_INTEGRATED_URL:-}
 
 # The one table of steps, in the rubric's demo order (docs/project-grading-rubric.md, "Final demo").
 # safe=yes: the step changes nothing it can't undo, so `rehearse` runs it.
 # Steps still marked "pending" are added by later tickets of #57; they stay safe=no until written.
+# `health` is the framework's own check that the local stack answers; it demonstrates no rubric item.
 #  step           stack       item      safe  what it runs
 STEPS='
 scenario        prod        G1,G2     no    pending: end-to-end scenario through the AWS Gateway
-health          local       I5        yes   GET internal /health/live answers 200 {"status":"ok"}
+health          local       -         yes   GET internal /health/live answers 200 {"status":"ok"}
 ops             local       I1,A2     no    pending: 3 operations picked from the report
 openapi         local       I2        no    pending: 2 endpoints picked from openapi.yaml
 security        local       I3        no    pending: no token 401, wrong role 403, valid 2xx
@@ -104,6 +103,5 @@ case ${1:-plan} in
   rehearse)
     for name in $(rows | awk '$4 == "yes" { print $1 }'); do run_step "$name"; done
     ;;
-  -h | --help | help) sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//' ;;
   *) run_step "$1" ;;
 esac

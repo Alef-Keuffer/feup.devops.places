@@ -4,7 +4,7 @@ import type { AddressInfo } from 'node:net';
 import { afterEach, describe, expect, it } from 'vitest';
 
 // The runbook order of record decision 4 (docs/grilling/2026-12-15-integration-and-demo.md), with the
-// framework's `health` step first among the local checks.
+// framework's own `health` check before the local checks.
 const RUNBOOK_ORDER = [
   'scenario', 'health', 'ops', 'openapi', 'security', 'event', 'r1', 'r2', 'traffic', 'o2', 'ci',
   'diagram', 'data', 'communication', 'tokens', 'integrated',
@@ -12,6 +12,11 @@ const RUNBOOK_ORDER = [
 
 // A port nothing listens on: the stack behind it is down.
 const DOWN_URL = 'http://127.0.0.1:9';
+
+/** The rows of `demo.sh plan`, as [step, stack, item, safe, ...what it runs]. */
+function planRows(stdout: string): string[][] {
+  return stdout.trim().split('\n').slice(1).map((line) => line.trim().split(/\s+/));
+}
 
 interface Run {
   code: number;
@@ -23,7 +28,7 @@ interface Run {
 function demo(args: string[], env: Record<string, string> = {}): Promise<Run> {
   return new Promise((resolve) => {
     execFile('bash', ['scripts/demo.sh', ...args], { env: { ...process.env, ...env } }, (err, stdout, stderr) => {
-      resolve({ code: err ? ((err as { code?: number }).code ?? 1) : 0, stdout, stderr });
+      resolve({ code: err ? (typeof err.code === 'number' ? err.code : 1) : 0, stdout, stderr });
     });
   });
 }
@@ -48,10 +53,10 @@ describe('demo.sh plan', () => {
   it('prints every step in the rubric demo order, with its stack and rubric item', async () => {
     const { code, stdout } = await demo(['plan']);
     expect(code).toBe(0);
-    const rows = stdout.trim().split('\n').slice(1).map((line) => line.trim().split(/\s+/));
+    const rows = planRows(stdout);
     expect(rows.map((r) => r[0])).toEqual(RUNBOOK_ORDER);
     expect(rows.find((r) => r[0] === 'scenario')?.slice(1, 3)).toEqual(['prod', 'G1,G2']);
-    expect(rows.find((r) => r[0] === 'health')?.slice(1, 3)).toEqual(['local', 'I5']);
+    expect(rows.find((r) => r[0] === 'health')?.slice(1, 3)).toEqual(['local', '-']);
     expect(rows.find((r) => r[0] === 'integrated')?.slice(1, 3)).toEqual(['integrated', 'G3']);
   });
 });
@@ -95,7 +100,7 @@ describe('demo.sh rehearse', () => {
   it('runs only the steps marked safe to repeat', async () => {
     const url = await fakeStack(200, '{"status":"ok"}');
     const plan = await demo(['plan']);
-    const safe = plan.stdout.trim().split('\n').slice(1).map((l) => l.trim().split(/\s+/)).filter((r) => r[3] === 'yes').map((r) => r[0]);
+    const safe = planRows(plan.stdout).filter((r) => r[3] === 'yes').map((r) => r[0]);
     expect(safe).toContain('health');
     expect(safe.length).toBeLessThan(RUNBOOK_ORDER.length);
 
