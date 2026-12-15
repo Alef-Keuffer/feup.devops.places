@@ -41,6 +41,14 @@ In production (`docker-compose.prod.yml` and `Caddyfile`, ADR-0011 decision 4 an
 
 Places' application code is unchanged: it still trusts `X-Service-Name` on `:3001`, while Caddy's TLS keeps those calls private in transit and the `remote_ip` allowlist restricts who can reach the internal listener (ADR-0011, decision 4).
 
+### When a peer changes address
+
+G2 will give us advance notice of changes to its auto-assigned address. G3 has yet to confirm whether its address is an Elastic IP. We follow the procedure in `docs/demo-runbook.md` when an address changes.
+
+1. Coordinate any planned stop/start with the peer and remove the old address from Caddy's live allowlist before release. If the address has already changed, remove the old entry immediately.
+2. Confirm the replacement address with the peer, update the allowlist in `Caddyfile`, redeploy and verify that Caddy has loaded the change.
+3. Ask G2 to repeat `GET /venues` with `X-Service-Name: events` against the production internal host from its EC2 instance and confirm `200`. Repeat the same request from outside the allowlist and confirm `403`.
+
 ## Alternatives considered
 
 - **Trust the Gateway's headers and take no roles** (delivery 1, ADR-0008). Rejected: a request that bypasses the Gateway can claim any identity, and Places could not return `403` for a role.
@@ -57,7 +65,7 @@ Places' application code is unchanged: it still trusts `X-Service-Name` on `:300
 | Expired token, or another audience or issuer | `exp`, `iss`, `aud` checked; `401` | A stolen token can be replayed until `exp` |
 | Gateway bypass with forged `X-User-Id` or `X-User-Roles` | The headers are never read | None |
 | A caller of the public port claiming to be Events | `X-Service-Name` answers `401` on `:3000`; `/bookings*` answers `404` there (`src/app.ts`) | None on the public host; internal host relies on Caddy's allowlist (below) |
-| A peer's IP changing (e.g. EC2 stop/start without an Elastic IP) | Update `Caddyfile` and redeploy; we asked G2 and G3 whether `51.21.190.127` and `13.53.98.231` are Elastic IPs (ADR-0011) | Peer calls receive `403` until the allowlist is updated; upgrade is `X-Service-Key` |
+| A peer releases an IP address | Remove the old address from Caddy's live allowlist before release or immediately on learning of an unexpected change (ADR-0011, decision 4) | A stale entry could let the next holder of the address claim to be Events or Tickets. The peer's new address receives `403` until allowed. |
 | Co-tenants on G2's or G3's host | Caddy's `remote_ip` allowlist admits only `51.21.190.127` and `13.53.98.231`, with TLS in transit (ADR-0011) | Any process on G2's or G3's host can call the internal listener as `events` or `tickets`; upgrade is `X-Service-Key` |
 | A deploy that skips the `Caddyfile` | `docker-compose.prod.yml` resets PostgreSQL and Nginx host ports (`!reset []`), mounts `./Caddyfile:/etc/caddy/Caddyfile:ro`, and `scripts/deploy.sh` deploys with both Compose files (ADR-0011, ADR-0013) | The allowlist lives in Caddy rather than Places, so bypassing `docker-compose.prod.yml` or `Caddyfile` would expose `:8081`; verify an outsider gets `403` after deploy |
 | A Venue Manager changing another's Venue | Role and `sub` checked under a row lock; `403` | None known |
