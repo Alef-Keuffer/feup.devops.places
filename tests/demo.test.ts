@@ -53,15 +53,20 @@ afterEach(async () => {
   await Promise.all(servers.splice(0).map((s) => new Promise((r) => s.close(r))));
 });
 
-/** A fake listener that answers `/health/live` with the given status and body, and 404 elsewhere. */
-async function fakeListener(status: number, body: string): Promise<string> {
-  const server = http.createServer((req, res) => {
-    res.writeHead(req.url === '/health/live' ? status : 404, { 'content-type': 'application/json' });
-    res.end(req.url === '/health/live' ? body : '{}');
-  });
+/** Starts a fake listener on a free port and returns its URL. */
+async function listen(handler: http.RequestListener): Promise<string> {
+  const server = http.createServer(handler);
   servers.push(server);
   await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
   return `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+}
+
+/** A fake listener that answers `/health/live` with the given status and body, and 404 elsewhere. */
+function fakeListener(status: number, body: string): Promise<string> {
+  return listen((req, res) => {
+    res.writeHead(req.url === '/health/live' ? status : 404, { 'content-type': 'application/json' });
+    res.end(req.url === '/health/live' ? body : '{}');
+  });
 }
 
 /** A fake local stack: its internal listener answers `/health/live` as given, its public listener is up. */
@@ -125,12 +130,6 @@ describe('demo.sh <step>', () => {
 
 /** A fake local stack that answers the requests of the `traffic` step; `publicVenues` is its public `/venues` status. */
 async function fakeTrafficStack(publicVenues = 401): Promise<Record<string, string>> {
-  const listen = async (handler: http.RequestListener): Promise<string> => {
-    const server = http.createServer(handler);
-    servers.push(server);
-    await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
-    return `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-  };
   const internal = await listen((req, res) => {
     const service = req.headers['x-service-name'];
     const path = (req.url ?? '').split('?')[0];

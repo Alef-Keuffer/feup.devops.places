@@ -12,7 +12,7 @@
 #   prod        DEMO_PROD_URL (no default until the production hosts exist)
 #   integrated  DEMO_INTEGRATED_URL (no default)
 # The local resilience and observability steps (r1, r2, traffic, o2) also use Docker Compose on this
-# repository's docker-compose.yml, jq, DEMO_LOCAL_LOKI_URL (default http://localhost:3100) and
+# repository's docker-compose.yml, jq, uuidgen, DEMO_LOCAL_LOKI_URL (default http://localhost:3100) and
 # DEMO_LOCAL_GRAFANA_URL (default http://localhost:3000).
 # Works with macOS's bash 3.2: no associative arrays, no mapfile.
 set -euo pipefail
@@ -163,11 +163,15 @@ healthy() { [ "$(docker inspect -f '{{.State.Health.Status}}' "$(container "$1")
 # logs_have SERVICE SINCE TEXT: the service logged TEXT since the time SINCE.
 logs_have() { compose logs --no-log-prefix --since "$2" "$1" 2>/dev/null | grep -F "$3" >/dev/null; }
 
-# Succeeds when one session holds the outbox relay's advisory lock (src/messaging/outbox-relay.ts).
-relay_lock_held() {
-  [ "$(echo "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND granted
-              AND objid = (hashtext('places_outbox_relay')::bigint & 4294967295)::oid;" | sql)" = 1 ]
+# The address of the PostgreSQL client holding the outbox relay's advisory lock
+# (pg_try_advisory_lock(hashtext('places_outbox_relay')), src/messaging/outbox-relay.ts).
+relay_lock_holder() {
+  echo "SELECT host(a.client_addr) FROM pg_locks l JOIN pg_stat_activity a USING (pid)
+        WHERE l.locktype = 'advisory' AND l.granted
+          AND l.objid = (hashtext('places_outbox_relay')::bigint & 4294967295)::oid;" | sql
 }
+address() { docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$(container "$1")"; }
+relay_lock_held_by() { [ "$(relay_lock_holder)" = "$(address "$1")" ]; }
 
 # load N: sends N requests to GET /venues through Nginx, 0.1 s apart, and prints a count per status.
 load() {
@@ -181,13 +185,14 @@ load() {
 # under_load ACTION...: runs ACTION one second into 40 requests, and fails unless every request answered 200.
 under_load() {
   local counts
-  counts=$({ sleep 1 && "$@" >/dev/null 2>&1; } & load 40)
+  counts=$({ sleep 1 && "$@" >/dev/null 2>&1 || echo "1 action-failed"; } & load 40)
+  case $counts in *action-failed*) die "'$*' failed" ;; esac
   echo "  requests during '$*':" $counts
   printf '%s\n' "$counts" | awk '$2 != "200" { bad = 1 } END { exit bad }' || die "a request failed during '$*'"
 }
 
 restart_places_1() {
-  compose start places-1 >/dev/null 2>&1
+  compose start places-1 >/dev/null 2>&1 || die 'could not start places-1'
   until_true 90 'places-1 to be healthy again' healthy places-1
 }
 
@@ -198,30 +203,37 @@ step_r1() {
   cid=demo-outage-$(date +%s)
   trap 'compose start rabbitmq >/dev/null 2>&1' EXIT
   echo '  docker compose stop rabbitmq'
-  compose stop rabbitmq >/dev/null 2>&1
+  compose stop rabbitmq >/dev/null 2>&1 || die 'could not stop rabbitmq'
   until_true 30 '/health/ready to report RabbitMQ degraded' rabbitmq_is degraded
   echo '  /health/ready answers 200 with "rabbitmq":"degraded"'
   book "$cid" "$venue"
   until_true 15 'places_outbox_pending above 0' metric_positive places_outbox_pending
-  echo "  places_outbox_pending $(metric places_outbox_pending), places_rabbitmq_connected $(metric places_rabbitmq_connected)"
+  metric_is places_rabbitmq_connected 0 || die 'places_rabbitmq_connected is not 0 while RabbitMQ is down'
+  echo "  places_outbox_pending $(metric places_outbox_pending), places_rabbitmq_connected 0"
+  until_true 30 "Loki to hold the Booking's outbox line" loki_has "$cid" 'Wrote outbox message'
+  ! loki_has "$cid" 'Published outbox message' || die "$cid was published while RabbitMQ was down"
+  echo "  Loki has 'Wrote outbox message' for $cid and no 'Published outbox message'"
   echo '  docker compose start rabbitmq'
-  compose start rabbitmq >/dev/null 2>&1
+  compose start rabbitmq >/dev/null 2>&1 || die 'could not start rabbitmq'
   trap - EXIT
   until_true 90 'the outbox to flush' metric_is places_outbox_pending 0
   until_true 30 '/health/ready to report RabbitMQ up' rabbitmq_is up
-  echo "  places_outbox_pending 0 and \"rabbitmq\":\"up\": the Booking's message reached RabbitMQ"
+  until_true 30 'places_rabbitmq_connected to be 1' metric_is places_rabbitmq_connected 1
+  until_true 30 "Loki to hold the published message of $cid" loki_has "$cid" 'Published outbox message'
+  echo "  places_outbox_pending 0, places_rabbitmq_connected 1, and Loki has 'Published outbox message' for $cid"
   echo "  Grafana: $LOCAL_GRAFANA_URL/d/places-overview?var-correlation_id=$cid"
 }
 
 step_r2() {
   require_local_containers
   trap 'compose start places-1 >/dev/null 2>&1' EXIT
-  local since
+  local since before
+  before=$(relay_lock_held_by places-1 && echo places-1 || echo places-2)
   under_load compose kill places-1
   state_is places-1 'exited 137' || die 'places-1 did not exit 137 after docker kill'
-  # With places-1 dead, the only session that can hold the lock is places-2's.
-  until_true 10 'places-2 to hold the outbox relay lock' relay_lock_held
-  echo '  places-1 exited 137 and stays down (a manual kill skips restart: on-failure); places-2 holds the outbox relay lock'
+  until_true 15 'places-2 to hold the outbox relay lock' relay_lock_held_by places-2
+  echo "  places-1 exited 137 and stays down (a manual kill skips restart: on-failure)"
+  echo "  places-2 holds the outbox relay lock (before the kill: $before)"
   restart_places_1
   since=$(date -u +%Y-%m-%dT%H:%M:%SZ)
   under_load compose stop places-1
