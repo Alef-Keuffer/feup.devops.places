@@ -49,6 +49,7 @@ describe('production Compose stack', () => {
       const service = services[name];
       expect(Object.keys(service?.depends_on ?? {})).toEqual(['postgres']);
       expect(service?.environment?.RABBITMQ_URL).toMatch(/^amqps:\/\/g5-places:/);
+      expect(service?.environment?.REVIEWS_URL).toBe('https://reviews-service-fhmv.onrender.com');
       expect(service?.environment?.LOKI_URL ?? '').toBe('');
       expect(service?.environment?.OTEL_EXPORTER_OTLP_ENDPOINT ?? '').toBe('');
     }

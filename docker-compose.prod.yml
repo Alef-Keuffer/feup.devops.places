@@ -7,6 +7,7 @@
 x-places-prod: &places-prod
   environment:
     RABBITMQ_URL: ${PROD_RABBITMQ_URL}
+    REVIEWS_URL: ${PROD_REVIEWS_URL}
     LOKI_URL: ""
     OTEL_EXPORTER_OTLP_ENDPOINT: ""
   depends_on: !override
