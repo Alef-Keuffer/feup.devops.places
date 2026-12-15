@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
-import { describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it } from 'vitest';
 
 // The production stack (ADR-0013 decision 1): `docker-compose.yml` plus `docker-compose.prod.yml`.
 const exec = promisify(execFile);
@@ -25,18 +25,24 @@ async function prodConfig() {
 }
 
 describe('production Compose stack', () => {
-  it('runs exactly PostgreSQL, two Places replicas, Nginx and Caddy', async () => {
-    const { services } = await prodConfig();
+  // One `docker compose config` for all tests: a cold Docker CLI on a loaded CI runner can exceed the 5 s test timeout.
+  let config: Awaited<ReturnType<typeof prodConfig>>;
+  beforeAll(async () => {
+    config = await prodConfig();
+  }, 60_000);
+
+  it('runs exactly PostgreSQL, two Places replicas, Nginx and Caddy', () => {
+    const { services } = config;
     expect(Object.keys(services).sort()).toEqual(['caddy', 'nginx', 'places-1', 'places-2', 'postgres']);
   });
 
-  it('reads only variables that .env.example lists', async () => {
-    const { stderr } = await prodConfig();
+  it('reads only variables that .env.example lists', () => {
+    const { stderr } = config;
     expect(stderr).not.toMatch(/variable is not set/);
   });
 
-  it('publishes only Caddy, so nothing bypasses the internal allowlist', async () => {
-    const { services } = await prodConfig();
+  it('publishes only Caddy, so nothing bypasses the internal allowlist', () => {
+    const { services } = config;
     for (const name of ['postgres', 'nginx', 'places-1', 'places-2']) {
       expect(services[name]?.ports ?? []).toEqual([]);
     }
@@ -45,13 +51,13 @@ describe('production Compose stack', () => {
 
   // Over IPv6, Docker's userland proxy replaces the caller's address with the bridge gateway,
   // so the allowlist would refuse G2 and G3. IPv4 publishing keeps the real source address.
-  it('publishes Caddy on IPv4 only, so the allowlist sees the caller address', async () => {
-    const { services } = await prodConfig();
+  it('publishes Caddy on IPv4 only, so the allowlist sees the caller address', () => {
+    const { services } = config;
     expect((services.caddy?.ports ?? []).map((p) => p.host_ip)).toEqual(['0.0.0.0', '0.0.0.0']);
   });
 
-  it('points the replicas at the external broker and drops the local observability endpoints', async () => {
-    const { services } = await prodConfig();
+  it('points the replicas at the external broker and drops the local observability endpoints', () => {
+    const { services } = config;
     for (const name of ['places-1', 'places-2']) {
       const service = services[name];
       expect(Object.keys(service?.depends_on ?? {})).toEqual(['postgres']);
