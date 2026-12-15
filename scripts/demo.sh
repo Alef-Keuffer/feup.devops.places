@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # The final demo's runbook as code (record decision 4, docs/grilling/2026-12-15-integration-and-demo.md).
 #
+#   demo.sh setup              save demo accounts in macOS Keychain
 #   demo.sh plan               print the runbook, in the rubric's demo order
 #   demo.sh rehearse [stack]   run every step marked safe to repeat (optionally for one stack)
 #   demo.sh <step>             run one step
@@ -20,7 +21,7 @@
 #   DEMO_RATED_VENUE_ID      optional Venue id whose cached G1 Rating `scenario` must verify
 #   DEMO_USERS_URL           G4's Gateway in front of the Users service (default: the live AWS Gateway)
 #   DEMO_VENUE_MANAGER_EMAIL, DEMO_VENUE_MANAGER_PASSWORD, DEMO_PROMOTER_EMAIL, DEMO_PROMOTER_PASSWORD
-#                            the demo accounts at G4 (no default; never committed)
+#                            optional overrides for the saved G4 accounts
 #   DEMO_VENUE_MANAGER_TOKEN a token with the venue-manager role, from G4's POST /users/login
 #   DEMO_WRONG_ROLE_TOKEN    a token without it (G4's `client` role), for the security step
 #   DEMO_LOCAL_RABBITMQ_URL  the local broker's management API (default http://localhost:15672), with
@@ -35,9 +36,10 @@ set -euo pipefail
 
 LOCAL_PUBLIC_URL=${DEMO_LOCAL_PUBLIC_URL:-http://localhost:8080}
 LOCAL_INTERNAL_URL=${DEMO_LOCAL_INTERNAL_URL:-http://localhost:8081}
-PROD_URL=${DEMO_PROD_URL-https://lo3ybtubmd.execute-api.eu-north-1.amazonaws.com}
+GATEWAY=https://lo3ybtubmd.execute-api.eu-north-1.amazonaws.com
+PROD_URL=${DEMO_PROD_URL-$GATEWAY}
 INTEGRATED_URL=${DEMO_INTEGRATED_URL-http://localhost:8080}
-USERS_URL=${DEMO_USERS_URL:-https://lo3ybtubmd.execute-api.eu-north-1.amazonaws.com}
+USERS_URL=${DEMO_USERS_URL:-$GATEWAY}
 RABBITMQ_URL=${DEMO_LOCAL_RABBITMQ_URL:-http://localhost:15672}
 RABBITMQ_USER=${DEMO_RABBITMQ_USER:-places}
 RABBITMQ_PASSWORD=${DEMO_RABBITMQ_PASSWORD:-places}
@@ -255,6 +257,14 @@ restart_places_1() {
   until_true 90 'places-1 to be healthy again' healthy places-1
 }
 
+# Keep ordinary runs and CI non-interactive. On EOF finish the recovery or cleanup.
+present_pause() {
+  if [ "${PLACES_PRESENTING:-}" = 1 ] && [ -t 0 ]; then
+    printf '\n# %s [Enter] ' "$1"
+    IFS= read -r _ || true
+  fi
+}
+
 step_r1() {
   require_local_containers
   local venue cid
@@ -272,6 +282,7 @@ step_r1() {
   until_true 30 "Loki to hold the Booking's outbox line" loki_has "$cid" 'Wrote outbox message'
   ! loki_has "$cid" 'Published outbox message' || die "$cid was published while RabbitMQ was down"
   echo "  Loki has 'Wrote outbox message' for $cid and no 'Published outbox message'"
+  present_pause 'The booking committed. Restart RabbitMQ and watch the outbox drain.'
   echo '  docker compose start rabbitmq'
   compose start rabbitmq >/dev/null 2>&1 || die 'could not start rabbitmq'
   trap - EXIT
@@ -371,9 +382,36 @@ step_data() {
   die "no Venue rated at G1 exists on this stack: submit one, review it at G1, then wait for refreshRatings"
 }
 
+KEYCHAIN_SERVICE=feup.devops.places.demo
+
+setup_accounts() {
+  [ -x /usr/bin/security ] || die 'setup requires macOS Keychain'
+  local role email
+  for role in venue-manager promoter; do
+    read -r -p "$role email: " email
+    [ -n "$email" ] || die 'email required'
+    # With -w last, security prompts privately for the password.
+    /usr/bin/security add-generic-password -U -a "$email" -s "$KEYCHAIN_SERVICE" -w
+    git -C "$ROOT" config --local "places-demo.$role" "$email"
+  done
+}
+
 # login ROLE EMAIL_VAR PASSWORD_VAR [BASE_URL]: logs in at G4, sets LOGIN_TOKEN, and fails unless the token carries ROLE.
 login() {
   local role=$1 email_var=$2 password_var=$3 base_url=${4:-$USERS_URL} roles
+  # Never send Keychain credentials to an overridden Gateway or mix partial overrides.
+  if [ "$base_url" = "$GATEWAY" ] && [ -x /usr/bin/security ] &&
+     [ -z "${!email_var:-}" ] && [ -z "${!password_var:-}" ]; then
+    local saved_email
+    saved_email=$(git -C "$ROOT" config --local --get "places-demo.$role" || true)
+    if [ -n "$saved_email" ]; then
+      printf -v "$email_var" '%s' "$saved_email"
+      local saved_password
+      saved_password=$(/usr/bin/security find-generic-password -s "$KEYCHAIN_SERVICE" -a "$saved_email" -w) ||
+        die "cannot read $role from Keychain (run ./scripts/demo.sh setup)"
+      printf -v "$password_var" '%s' "$saved_password"
+    fi
+  fi
   [ -n "${!email_var:-}" ] && [ -n "${!password_var:-}" ] || die "set $email_var and $password_var (the demo's $role account)"
   # The body goes through stdin, so the password never shows in the process list.
   local body
@@ -468,6 +506,8 @@ step_scenario() {
     billing_charge_is "$PROD_URL" "$promoter_token" "$event_id" "$booking_id" PENDING
   echo "  G3 Billing created PENDING venue charge for Booking $booking_id"
 
+  present_pause 'The concert is published and the charge is pending. Cancel the booking now.'
+
   # 6. Venue Manager cancels the Booking through G4's AWS Gateway.
   expect DELETE "$PROD_URL/venues/$venue_id/bookings/$booking_id" 204 '' -H "authorization: Bearer $vm_token"
 
@@ -482,6 +522,7 @@ step_scenario() {
   # 8. G2 publishes EventCancelled on exchange events; Places handles it idempotently (no Booking remains).
   expect GET "$PROD_URL/venues/$venue_id/bookings" 200 '[]' -H "authorization: Bearer $vm_token"
   [ "$BODY" = '[]' ] || die "expected no Bookings remaining for Venue $venue_id, got: $BODY"
+  echo "  Remaining bookings for Venue $venue_id: $BODY"
 
   # 9. GET /venues/{venueId} through G4's AWS Gateway, and verify cached Rating from G1 when rated Venues exist.
   expect GET "$PROD_URL/venues/$venue_id" 200 "\"id\":\"$venue_id\"" -H "authorization: Bearer $vm_token"
@@ -551,6 +592,23 @@ step_communication() {
     sleep 1
   done
   die "no BookingConfirmed event for Booking $booking within ${EVENT_TIMEOUT}s"
+}
+
+# Fetch fresh tokens once per local step. Explicit tokens still take priority.
+prepare_local_tokens() {
+  local required=DEMO_VENUE_MANAGER_TOKEN var
+  if [ "$1" = security ]; then required="$required DEMO_WRONG_ROLE_TOKEN"; fi
+  for var in $required; do
+    if [ -n "${!var:-}" ]; then continue; fi
+    if [ "$LOCAL_PUBLIC_URL" != http://localhost:8080 ] && [ "$USERS_URL" = "$GATEWAY" ]; then
+      die "set $var for a custom local endpoint"
+    fi
+    case $var in
+      DEMO_VENUE_MANAGER_TOKEN) login venue-manager DEMO_VENUE_MANAGER_EMAIL DEMO_VENUE_MANAGER_PASSWORD ;;
+      DEMO_WRONG_ROLE_TOKEN) login promoter DEMO_PROMOTER_EMAIL DEMO_PROMOTER_PASSWORD ;;
+    esac
+    printf -v "$var" '%s' "$LOGIN_TOKEN"
+  done
 }
 
 # Prints the value of a token variable, or fails naming it.
@@ -691,6 +749,7 @@ run_step() {
   trap on_step_exit EXIT
   (
     require_stack "$stack"
+    case $name in ops|compose|security|event) prepare_local_tokens "$name" ;; esac
     if declare -F "step_$name" >/dev/null; then
       "step_$name"
     else
@@ -703,6 +762,7 @@ run_step() {
 }
 
 case ${1:-plan} in
+  setup) setup_accounts ;;
   plan)
     printf '%-15s %-11s %-9s %-5s %s\n' STEP STACK ITEM SAFE 'WHAT IT RUNS'
     rows | while read -r name stack item safe what; do

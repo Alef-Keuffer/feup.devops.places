@@ -4,6 +4,25 @@
 >
 > This runbook holds only what code cannot hold: the pre-demo checklist, the 20-minute timing budget, who speaks at each step, and the Q&A ownership map.
 
+## Presenting from the terminal
+
+Run `./scripts/present.sh --preview` to read the cues without contacting any services. After setup, run `./scripts/present.sh` for the short talk below. Press Enter to reveal each command and Enter again to execute it. At either prompt, type `s` and Enter to skip or `q` and Enter to finish. Inside a running step, press Enter at the extra pauses to complete cancellation or restore RabbitMQ.
+
+| Command | When to use it |
+|---|---|
+| `./scripts/present.sh --local` | Skip production and start with the broker outage. Start the local Compose stack first and open Grafana. No demo accounts or rated venue needed. |
+| `./scripts/present.sh --full` | Run the graded sequence. Keep the examiner-selected calls ready. If the integrated stack is on another laptop, run the final step there. |
+| `./scripts/present.sh --from r2` | Resume the short talk at replica failure. Combine with `--full` to resume the graded sequence. |
+| `./scripts/present.sh -d` | Disable the typing effect. Commands still execute. Add `--preview` to read any programme offline. |
+
+### Short talk speaker notes
+
+1. **Concert booking.** “A promoter books a venue through Events. Places confirms the booking and Billing creates a charge. What happens if the venue manager cancels?” Point to `PENDING`, press Enter, then show both `CANCELLED` results and the empty booking list. This creates real production records. Let the step finish so it can remove the temporary venue.
+2. **Broker outage.** “We save the booking and its outgoing message in one database transaction.” Point to the successful booking and pending count while RabbitMQ is offline. Press Enter. “The relay publishes the message after reconnection. The pending count is back to zero.”
+3. **Replica failure.** “Watch the HTTP results while one replica disappears. The other replica keeps serving requests and holds the relay lock.” The script restarts the killed replica explicitly. Compare exit 137 with the graceful exit 0.
+4. **Traffic.** Switch to Grafana Places Overview. “We sent 30 successful requests and 30 deliberate failures. Here’s the effect on request rate, error rate and p95 latency.”
+5. **One booking.** Open the Grafana link printed by `o2`. “Did this particular booking reach the broker? The same correlation ID connects the outbox write and publication.” Point to both log entries.
+
 ## Pre-demo checklist
 
 Time spent fixing setup counts against the 20-minute slot (`docs/project-grading-rubric.md`, "Final demo"). Complete every item below before the timer starts.
@@ -53,7 +72,9 @@ Time spent fixing setup counts against the 20-minute slot (`docs/project-grading
 
 ### 5. Accounts, tokens, and CLI tools — verify T-15 min
 
-- [ ] Export credentials and tokens in the presenter shell (never commit or echo them):
+- [ ] On macOS, run `./scripts/demo.sh setup` once per clone or when the passwords change. Enter the Venue Manager account first, then the Promoter. The script saves emails in local Git configuration and passwords in the login Keychain under `feup.devops.places.demo`. Run `./scripts/demo.sh tokens` with the local stack up to check both roles.
+- [ ] Start `./scripts/present.sh` directly. Steps that require authentication log in as needed. The Promoter supplies the wrong-role token for the local security check. Tokens are never saved to disk.
+- [ ] For CI, other platforms or explicit overrides, use the following environment variables. Saved credentials apply only to the default Group 4 Gateway. Supply explicit tokens when pointing the local public listener elsewhere.
   - Production and login (`scenario`, `tokens`): `DEMO_VENUE_MANAGER_EMAIL`, `DEMO_VENUE_MANAGER_PASSWORD`, `DEMO_PROMOTER_EMAIL`, `DEMO_PROMOTER_PASSWORD` (and optional `DEMO_RATED_VENUE_ID`).
   - Local API and RBAC (`ops`, `compose`, `security`, `event`): `DEMO_VENUE_MANAGER_TOKEN` (role `venue-manager`) and `DEMO_WRONG_ROLE_TOKEN` (role without `venue-manager`, e.g. G4 `client`).
   - Local RabbitMQ (`event`, `communication`): `DEMO_LOCAL_RABBITMQ_URL` (default `http://localhost:15672`), `DEMO_RABBITMQ_USER`, `DEMO_RABBITMQ_PASSWORD` (default `places`).
