@@ -21,7 +21,7 @@ The report uses these terms with these meanings only.
 
 ## Actors
 
-On Wiegers and Beatty's context diagram, an external entity may be a user class or another system [@wiegers2013, chs. 5–6]^["The external entities in the rectangles can represent user classes (Chemist, Buyer), organizations (Health and Safety Department), other systems (Training Database), or hardware devices (Bar Code Reader)." (p. 93)]. Places has two classes of user and four collaborating services. Users never reach Places directly: they go through the Gateway, which tells Places who they are.
+On Wiegers and Beatty's context diagram, an external entity may be a user class or another system [@wiegers2013, chs. 5–6]^["The external entities in the rectangles can represent user classes (Chemist, Buyer), organizations (Health and Safety Department), other systems (Training Database), or hardware devices (Bar Code Reader)." (p. 93)]. Places has two classes of user and four collaborating services. Users reach Places through the Gateway, which forwards their signed token for Places to verify (FR-35).
 
 | Actor | Kind | What it needs from Places |
 |----------------|-------------|----------------------------------------------------------|
