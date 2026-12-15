@@ -1,20 +1,23 @@
 #!/usr/bin/env bash
 # The final demo's runbook as code (record decision 4, docs/grilling/2026-12-15-integration-and-demo.md).
 #
-#   demo.sh plan       print the runbook, in the rubric's demo order
-#   demo.sh rehearse   run every step marked safe to repeat
-#   demo.sh <step>     run one step
+#   demo.sh plan               print the runbook, in the rubric's demo order
+#   demo.sh rehearse [stack]   run every step marked safe to repeat (optionally for one stack)
+#   demo.sh <step>             run one step
 #
-# Each step runs on one stack, takes its URLs from that stack, and refuses to run when the stack is down.
+# Each step runs on one stack, takes its URLs from that stack, and refuses to run when that stack is down.
 # Stack URLs (override with the environment):
 #   local       DEMO_LOCAL_PUBLIC_URL (default http://localhost:8080) and
 #               DEMO_LOCAL_INTERNAL_URL (default http://localhost:8081); both must answer
-#   prod        DEMO_PROD_URL (no default until the production hosts exist)
+#   prod        DEMO_PROD_URL (default: G4's live AWS Gateway; set it empty to mark the stack down)
+#               routes /users/login, /venues (Places), /events & /promoters (G2),
+#               /venue-charges (G3 Billing), and /ratings (G1 Reviews)
 #   integrated  DEMO_INTEGRATED_URL (default http://localhost:8080, G4's Gateway; set it empty to mark the
 #               stack down) and the containers of
 #               G4's Compose project dcn-integration
 # Other services the steps call:
 #   DEMO_REVIEWS_URL         G1 Reviews (default: the REVIEWS_URL that container places-1 runs with)
+#   DEMO_RATED_VENUE_ID      optional Venue id whose cached G1 Rating `scenario` must verify
 #   DEMO_USERS_URL           G4's Gateway in front of the Users service (default: the live AWS Gateway)
 #   DEMO_VENUE_MANAGER_EMAIL, DEMO_VENUE_MANAGER_PASSWORD, DEMO_PROMOTER_EMAIL, DEMO_PROMOTER_PASSWORD
 #                            the demo accounts at G4 (no default; never committed)
@@ -32,7 +35,7 @@ set -euo pipefail
 
 LOCAL_PUBLIC_URL=${DEMO_LOCAL_PUBLIC_URL:-http://localhost:8080}
 LOCAL_INTERNAL_URL=${DEMO_LOCAL_INTERNAL_URL:-http://localhost:8081}
-PROD_URL=${DEMO_PROD_URL:-}
+PROD_URL=${DEMO_PROD_URL-https://lo3ybtubmd.execute-api.eu-north-1.amazonaws.com}
 INTEGRATED_URL=${DEMO_INTEGRATED_URL-http://localhost:8080}
 USERS_URL=${DEMO_USERS_URL:-https://lo3ybtubmd.execute-api.eu-north-1.amazonaws.com}
 RABBITMQ_URL=${DEMO_LOCAL_RABBITMQ_URL:-http://localhost:15672}
@@ -50,7 +53,7 @@ ROOT=$(cd "$(dirname "$0")/.." && pwd)
 # `health` is the framework's own check that the local stack answers; it demonstrates no rubric item.
 #  step           stack       item      safe  what it runs
 STEPS='
-scenario        prod        G1,G2     no    pending: end-to-end scenario through the AWS Gateway
+scenario        prod        G1,G2     yes   end-to-end scenario through the AWS Gateway with production tokens
 health          local       -         yes   GET internal /health/live answers 200 {"status":"ok"}
 ops             local       I1,A2     no    submitVenue, getVenue, requestBooking, checkAvailability
 compose         local       I5        no    on a fresh clone: docker compose down, up; a Venue made before is kept
@@ -368,17 +371,19 @@ step_data() {
   die "no Venue rated at G1 exists on this stack: submit one, review it at G1, then wait for refreshRatings"
 }
 
-# login ROLE EMAIL_VAR PASSWORD_VAR: logs in at G4 and fails unless the token carries ROLE.
+# login ROLE EMAIL_VAR PASSWORD_VAR [BASE_URL]: logs in at G4, sets LOGIN_TOKEN, and fails unless the token carries ROLE.
 login() {
-  local role=$1 email_var=$2 password_var=$3 roles
+  local role=$1 email_var=$2 password_var=$3 base_url=${4:-$USERS_URL} roles
   [ -n "${!email_var:-}" ] && [ -n "${!password_var:-}" ] || die "set $email_var and $password_var (the demo's $role account)"
   # The body goes through stdin, so the password never shows in the process list.
   local body
   body=$(EMAIL=${!email_var} PASSWORD=${!password_var} node -e \
     'console.log(JSON.stringify({ email: process.env.EMAIL, password: process.env.PASSWORD }))') ||
     die "could not build the login body"
-  call POST "$USERS_URL/users/login" -H 'content-type: application/json' --data-binary @- <<<"$body"
+  call POST "$base_url/users/login" -H 'content-type: application/json' --data-binary @- <<<"$body"
   [ "$STATUS" = 200 ] || die "login as ${!email_var}: $STATUS $BODY"
+  LOGIN_TOKEN=$(json 'd.access_token ?? ""')
+  [ -n "$LOGIN_TOKEN" ] || die "login as ${!email_var}: answered no access_token"
   roles=$(json '[].concat(JSON.parse(Buffer.from(d.access_token.split(".")[1], "base64url")).roles ?? []).join(",")')
   echo "${!email_var}: token carries roles=$roles"
   [[ ",$roles," == *",$role,"* ]] || die "${!email_var}'s token lacks the $role role"
@@ -387,6 +392,124 @@ login() {
 step_tokens() {
   login venue-manager DEMO_VENUE_MANAGER_EMAIL DEMO_VENUE_MANAGER_PASSWORD
   login promoter DEMO_PROMOTER_EMAIL DEMO_PROMOTER_PASSWORD
+}
+
+# A valid 9-digit Portuguese NIF (modulo-11 check digit), fresh per call, for G2's POST /promoters.
+nif() {
+  local d s=0 i c
+  d="2$(printf '%07d' $(((RANDOM * 32768 + RANDOM) % 10000000)))"
+  for ((i = 0; i < 8; i++)); do s=$((s + ${d:i:1} * (9 - i))); done
+  c=$((11 - s % 11))
+  [ "$c" -ge 10 ] && c=0
+  echo "$d$c"
+}
+
+# billing_charge_is BASE_URL PROMOTER_TOKEN EVENT_ID BOOKING_ID WANT_STATUS
+billing_charge_is() {
+  call GET "$1/venue-charges?eventId=$3" -H "authorization: Bearer $2"
+  [ "$STATUS" = 200 ] || return 1
+  local found
+  found=$(BOOKING=$4 WANT=$5 json '(d.items ?? []).some((c) => c.bookingId === process.env.BOOKING && c.status === process.env.WANT)') || return 1
+  [ "$found" = true ]
+}
+
+# event_status_is BASE_URL PROMOTER_TOKEN EVENT_ID WANT_STATUS
+event_status_is() {
+  call GET "$1/events/$3" -H "authorization: Bearer $2"
+  [ "$STATUS" = 200 ] || return 1
+  [ "$(json 'd.status ?? ""')" = "$4" ]
+}
+
+# G1 & G2: end-to-end scenario through G4's AWS Gateway with production tokens from G4's Users service.
+step_scenario() {
+  local vm_token promoter_token venue_id promoter_body day event_id booking_id
+  local pairs pair rated_id average rating matched=0
+
+  # 1. Log in as Venue Manager and Promoter through G4's AWS Gateway.
+  login venue-manager DEMO_VENUE_MANAGER_EMAIL DEMO_VENUE_MANAGER_PASSWORD "$PROD_URL"
+  vm_token=$LOGIN_TOKEN
+  login promoter DEMO_PROMOTER_EMAIL DEMO_PROMOTER_PASSWORD "$PROD_URL"
+  promoter_token=$LOGIN_TOKEN
+
+  # 2. Venue Manager submits a fresh Venue through G4's AWS Gateway (proves G2).
+  expect POST "$PROD_URL/venues" 201 '"venueManagerId"' \
+    -H "authorization: Bearer $vm_token" -H 'content-type: application/json' --data "$VENUE"
+  venue_id=$(json 'd.id ?? ""')
+  [ -n "$venue_id" ] || die "submitVenue answered no id"
+
+  # 3. Promoter ensures their G2 Promoter profile exists and creates a fresh Event at G2.
+  promoter_body=$(TAX_ID=$(nif) EMAIL=$DEMO_PROMOTER_EMAIL node -e \
+    'console.log(JSON.stringify({ taxId: process.env.TAX_ID, contactEmail: process.env.EMAIL }))') ||
+    die "could not build the promoter body"
+  call POST "$PROD_URL/promoters" -H "authorization: Bearer $promoter_token" \
+    -H 'content-type: application/json' --data-binary @- <<<"$promoter_body"
+  echo "  POST $PROD_URL/promoters -> $STATUS"
+  if [ "$STATUS" != 201 ] && { [ "$STATUS" != 409 ] || [[ "$BODY" != *already-promoter* ]]; }; then
+    die "registerPromoter answered $STATUS $BODY"
+  fi
+
+  day=$((2030 + RANDOM % 10))-$(printf %02d $((1 + RANDOM % 12)))-$(printf %02d $((1 + RANDOM % 28)))
+  expect POST "$PROD_URL/events" 201 '"eventId"' \
+    -H "authorization: Bearer $promoter_token" -H 'content-type: application/json' \
+    --data "{\"title\":\"Demo Concert\",\"description\":\"Places end-to-end scenario\",\"category\":\"MUSIC\",\"maxTickets\":100,\"startDateTime\":\"${day}T20:00:00Z\",\"endDateTime\":\"${day}T23:00:00Z\"}"
+  event_id=$(json 'd.eventId ?? ""')
+  [ -n "$event_id" ] || die "createEvent answered no eventId"
+
+  # 4. Promoter books the Venue via G2 (which calls Places POST /bookings on the internal host) and publishes the Event.
+  expect PUT "$PROD_URL/events/$event_id/place" 200 '"reservationId"' \
+    -H "authorization: Bearer $promoter_token" -H 'content-type: application/json' \
+    --data "{\"placeId\":\"$venue_id\"}"
+  booking_id=$(json 'd.reservationId ?? ""')
+  [ -n "$booking_id" ] || die "bookPlace answered no reservationId"
+  expect POST "$PROD_URL/events/$event_id/publish" 204 '' -H "authorization: Bearer $promoter_token"
+
+  # 5. Places publishes BookingConfirmed on exchange places; G3 Billing creates a PENDING venue charge.
+  until_true "$EVENT_TIMEOUT" "G3 Billing to create a PENDING venue charge for Booking $booking_id" \
+    billing_charge_is "$PROD_URL" "$promoter_token" "$event_id" "$booking_id" PENDING
+  echo "  G3 Billing created PENDING venue charge for Booking $booking_id"
+
+  # 6. Venue Manager cancels the Booking through G4's AWS Gateway.
+  expect DELETE "$PROD_URL/venues/$venue_id/bookings/$booking_id" 204 '' -H "authorization: Bearer $vm_token"
+
+  # 7. Places publishes BookingCancelled; G2 cancels the Event and G3 Billing cancels the venue charge.
+  until_true "$EVENT_TIMEOUT" "G2 Event $event_id to become CANCELLED" \
+    event_status_is "$PROD_URL" "$promoter_token" "$event_id" CANCELLED
+  echo "  G2 Event $event_id is CANCELLED"
+  until_true "$EVENT_TIMEOUT" "G3 Billing venue charge for Booking $booking_id to become CANCELLED" \
+    billing_charge_is "$PROD_URL" "$promoter_token" "$event_id" "$booking_id" CANCELLED
+  echo "  G3 Billing venue charge for Booking $booking_id is CANCELLED"
+
+  # 8. G2 publishes EventCancelled on exchange events; Places handles it idempotently (no Booking remains).
+  expect GET "$PROD_URL/venues/$venue_id/bookings" 200 '[]' -H "authorization: Bearer $vm_token"
+  [ "$BODY" = '[]' ] || die "expected no Bookings remaining for Venue $venue_id, got: $BODY"
+
+  # 9. GET /venues/{venueId} through G4's AWS Gateway, and verify cached Rating from G1 when rated Venues exist.
+  expect GET "$PROD_URL/venues/$venue_id" 200 "\"id\":\"$venue_id\"" -H "authorization: Bearer $vm_token"
+  call GET "$PROD_URL/ratings/venues"
+  [ "$STATUS" = 200 ] || die "G1 GET /ratings/venues answered $STATUS $BODY"
+  pairs=$(json 'd.map((r) => r.venueId + "=" + r.average).join(" ")') || die "G1 answered no list of Ratings: $BODY"
+  for pair in $pairs; do
+    rated_id=${pair%%=*}
+    average=${pair#*=}
+    if [ -n "${DEMO_RATED_VENUE_ID:-}" ] && [ "$rated_id" != "$DEMO_RATED_VENUE_ID" ]; then continue; fi
+    call GET "$PROD_URL/venues/$rated_id" -H "authorization: Bearer $vm_token"
+    [ "$STATUS" = 200 ] || continue
+    echo "  GET $PROD_URL/venues/$rated_id -> $STATUS (cached G1 Rating)"
+    rating=$(json 'd.rating')
+    [ "$rating" = "$average" ] ||
+      die "Venue $rated_id: Places has Rating $rating, G1 has $average; wait for the next refreshRatings run"
+    matched=1
+    break
+  done
+  if [ "$matched" -eq 0 ]; then
+    if [ -n "${DEMO_RATED_VENUE_ID:-}" ]; then
+      die "DEMO_RATED_VENUE_ID=$DEMO_RATED_VENUE_ID was not found with a Rating in both G1 and Places"
+    fi
+    echo "  G1 /ratings/venues returned no rated Venue present in Places yet"
+  fi
+
+  # Cleanup: remove the fresh demo Venue so `scenario` stays safe to repeat.
+  expect DELETE "$PROD_URL/venues/$venue_id" 204 '' -H "authorization: Bearer $vm_token"
 }
 
 # rabbit_auth: curl's config for the broker login, read from stdin so the password stays out of argv.
@@ -573,7 +696,10 @@ case ${1:-plan} in
     done
     ;;
   rehearse)
-    for name in $(rows | awk '$4 == "yes" { print $1 }'); do run_step "$name"; done
+    stack_filter=${2:-}
+    for name in $(rows | awk -v st="$stack_filter" '$4 == "yes" && (st == "" || $2 == st) { print $1 }'); do
+      run_step "$name"
+    done
     ;;
   *) run_step "$1" ;;
 esac

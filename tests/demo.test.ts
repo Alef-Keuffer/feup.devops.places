@@ -392,15 +392,24 @@ describe('demo.sh local checks', () => {
 describe('demo.sh rehearse', () => {
   it('runs only the steps marked safe to repeat', async () => {
     const places = await fakePlaces();
+    const prod = await fakeProdGateway();
     const tools = fakeTools();
     const plan = await demo(['plan']);
     const safe = planRows(plan.stdout).filter((r) => r[3] === 'yes').map((r) => r[0]);
+    expect(safe).toContain('scenario');
     expect(safe).toContain('health');
     expect(safe.length).toBeLessThan(RUNBOOK.length);
 
-    const { code, stdout } = await demo(['rehearse'], { ...places.env, ...tools.env });
+    const { code, stdout } = await demo(['rehearse'], { ...places.env, ...prod.env, ...tools.env });
     expect(code).toBe(0);
     expect([...stdout.matchAll(/^RUN (\S+)/gm)].map((m) => m[1])).toEqual(safe);
+  });
+
+  it('filters to one stack when a stack name is given (rehearse prod)', async () => {
+    const prod = await fakeProdGateway();
+    const { code, stdout } = await demo(['rehearse', 'prod'], prod.env);
+    expect(code).toBe(0);
+    expect([...stdout.matchAll(/^RUN (\S+)/gm)].map((m) => m[1])).toEqual(['scenario']);
   });
 });
 
@@ -640,5 +649,199 @@ describe('demo.sh communication (A4)', () => {
     const { code, stderr } = await demo(['communication'], await env(false));
     expect(code).not.toBe(0);
     expect(stderr).toContain('BookingConfirmed');
+  });
+});
+
+// ---- Production end-to-end scenario and Gateway check (#133) ----
+
+const EVENT_ID = '44444444-4444-4444-8444-444444444444';
+const RATED_VENUE_ID = '55555555-5555-4555-8555-555555555555';
+
+interface FakeProdOptions {
+  alreadyPromoter?: boolean;
+  createCharge?: boolean;
+  cancelEventOnBookingCancel?: boolean;
+  cancelChargeOnBookingCancel?: boolean;
+  noRatings?: boolean;
+  placesRating?: number;
+}
+
+/**
+ * A fake G4 AWS Gateway routing `/users/login`, Places (`/venues`), G2 (`/promoters`, `/events`),
+ * G3 Billing (`/venue-charges`), and G1 Reviews (`/ratings/venues`) for the `scenario` step.
+ */
+async function fakeProdGateway(opts: FakeProdOptions = {}): Promise<{ env: Record<string, string>; calls: string[] }> {
+  const {
+    alreadyPromoter = false,
+    createCharge = true,
+    cancelEventOnBookingCancel = true,
+    cancelChargeOnBookingCancel = true,
+    noRatings = false,
+    placesRating = 4.5,
+  } = opts;
+  const calls: string[] = [];
+  const vmToken = jwt({ sub: '33333333-3333-4333-8333-333333333333', roles: 'client,venue-manager' });
+  const promoterToken = jwt({ sub: '66666666-6666-4666-8666-666666666666', roles: 'client,promoter' });
+  let eventStatus = 'DRAFT';
+  let bookingActive = false;
+  let chargeStatus: string | undefined;
+
+  const url = await listen(async (req, res) => {
+    const rawBody = await readBody(req);
+    const [path, query = ''] = (req.url ?? '/').split('?');
+    const auth = req.headers.authorization ?? '-';
+    const roleTag = auth === `Bearer ${vmToken}` ? 'vm' : auth === `Bearer ${promoterToken}` ? 'promoter' : '-';
+    calls.push(`${req.method} ${path} ${roleTag}`);
+
+    const send = (status: number, body?: unknown) => {
+      res.writeHead(status, body === undefined ? undefined : { 'content-type': 'application/json' });
+      res.end(body === undefined ? '' : JSON.stringify(body));
+    };
+
+    if (req.method === 'POST' && path === '/users/login') {
+      const { email } = JSON.parse(rawBody) as { email: string };
+      const access_token = email === 'vm@demo' ? vmToken : promoterToken;
+      return send(200, { access_token, token_type: 'Bearer' });
+    }
+    if (req.method === 'POST' && path === '/venues') {
+      if (roleTag !== 'vm') return send(403, { type: 'about:blank', title: 'Forbidden', status: 403 });
+      return send(201, { id: VENUE_ID, venueManagerId: '33333333-3333-4333-8333-333333333333', name: 'Demo Hall', listed: true, roomCount: 0 });
+    }
+    if (req.method === 'POST' && path === '/promoters') {
+      if (roleTag !== 'promoter') return send(403, { type: 'about:blank', title: 'Forbidden', status: 403 });
+      if (alreadyPromoter) return send(409, { type: '/problems/already-promoter', title: 'Already a promoter', status: 409 });
+      return send(201, { promoterId: '66666666-6666-4666-8666-666666666666' });
+    }
+    if (req.method === 'POST' && path === '/events') {
+      if (roleTag !== 'promoter') return send(403, { type: 'about:blank', title: 'Forbidden', status: 403 });
+      eventStatus = 'DRAFT';
+      return send(201, { eventId: EVENT_ID });
+    }
+    if (req.method === 'PUT' && path === `/events/${EVENT_ID}/place`) {
+      if (roleTag !== 'promoter') return send(403, { type: 'about:blank', title: 'Forbidden', status: 403 });
+      bookingActive = true;
+      if (createCharge) chargeStatus = 'PENDING';
+      return send(200, { eventId: EVENT_ID, placeId: VENUE_ID, reservationId: BOOKING_ID, placeName: 'Demo Hall', city: 'Porto' });
+    }
+    if (req.method === 'POST' && path === `/events/${EVENT_ID}/publish`) {
+      if (roleTag !== 'promoter') return send(403, { type: 'about:blank', title: 'Forbidden', status: 403 });
+      eventStatus = 'PUBLISHED';
+      return send(204);
+    }
+    if (req.method === 'GET' && path === '/venue-charges') {
+      if (roleTag !== 'promoter') return send(403, { type: 'about:blank', title: 'Forbidden', status: 403 });
+      const eventId = new URLSearchParams(query).get('eventId');
+      const items =
+        eventId === EVENT_ID && chargeStatus !== undefined
+          ? [{ chargeId: '77777777-7777-4777-8777-777777777777', bookingId: BOOKING_ID, eventId: EVENT_ID, status: chargeStatus }]
+          : [];
+      return send(200, { items, page: 1, pageSize: 20, total: items.length });
+    }
+    if (req.method === 'DELETE' && path === `/venues/${VENUE_ID}/bookings/${BOOKING_ID}`) {
+      if (roleTag !== 'vm') return send(403, { type: 'about:blank', title: 'Forbidden', status: 403 });
+      bookingActive = false;
+      if (cancelEventOnBookingCancel) eventStatus = 'CANCELLED';
+      if (cancelChargeOnBookingCancel && chargeStatus !== undefined) chargeStatus = 'CANCELLED';
+      return send(204);
+    }
+    if (req.method === 'GET' && path === `/events/${EVENT_ID}`) {
+      return send(200, { eventId: EVENT_ID, status: eventStatus });
+    }
+    if (req.method === 'GET' && path === `/venues/${VENUE_ID}/bookings`) {
+      if (roleTag !== 'vm') return send(403, { type: 'about:blank', title: 'Forbidden', status: 403 });
+      return send(200, bookingActive ? [{ id: BOOKING_ID, eventId: EVENT_ID }] : []);
+    }
+    if (req.method === 'GET' && path === `/venues/${VENUE_ID}`) {
+      if (roleTag !== 'vm') return send(403, { type: 'about:blank', title: 'Forbidden', status: 403 });
+      return send(200, { id: VENUE_ID, venueManagerId: '33333333-3333-4333-8333-333333333333', name: 'Demo Hall', listed: true, roomCount: 0 });
+    }
+    if (req.method === 'GET' && path === `/venues/${RATED_VENUE_ID}`) {
+      if (roleTag !== 'vm') return send(403, { type: 'about:blank', title: 'Forbidden', status: 403 });
+      return send(200, { id: RATED_VENUE_ID, name: 'Rated Hall', rating: placesRating });
+    }
+    if (req.method === 'GET' && path === '/ratings/venues') {
+      return send(200, noRatings ? [] : [{ venueId: RATED_VENUE_ID, average: 4.5, count: 2, stampedAt: '2026-12-15T00:00:00Z' }]);
+    }
+    if (req.method === 'DELETE' && path === `/venues/${VENUE_ID}`) {
+      if (roleTag !== 'vm') return send(403, { type: 'about:blank', title: 'Forbidden', status: 403 });
+      return send(204);
+    }
+    return send(404, {});
+  });
+
+  return {
+    calls,
+    env: {
+      DEMO_PROD_URL: url,
+      DEMO_VENUE_MANAGER_EMAIL: 'vm@demo',
+      DEMO_VENUE_MANAGER_PASSWORD: 'vm-secret-password',
+      DEMO_PROMOTER_EMAIL: 'p@demo',
+      DEMO_PROMOTER_PASSWORD: 'promoter-secret-password',
+      DEMO_EVENT_TIMEOUT: '1',
+    },
+  };
+}
+
+describe('demo.sh scenario (G1, G2)', () => {
+  it('runs all nine steps through the AWS Gateway, verifies Rating and cleans up the Venue', async () => {
+    const prod = await fakeProdGateway({ alreadyPromoter: true });
+    const { code, stdout, stderr } = await demo(['scenario'], prod.env);
+    expect(stderr).toBe('');
+    expect(code).toBe(0);
+    expect(stdout).toContain('PASS scenario');
+    expect(prod.calls).toEqual(
+      expect.arrayContaining([
+        'POST /users/login -',
+        'POST /venues vm',
+        'POST /promoters promoter',
+        'POST /events promoter',
+        `PUT /events/${EVENT_ID}/place promoter`,
+        `POST /events/${EVENT_ID}/publish promoter`,
+        'GET /venue-charges promoter',
+        `DELETE /venues/${VENUE_ID}/bookings/${BOOKING_ID} vm`,
+        `GET /events/${EVENT_ID} promoter`,
+        `GET /venues/${VENUE_ID}/bookings vm`,
+        `GET /venues/${VENUE_ID} vm`,
+        'GET /ratings/venues -',
+        `GET /venues/${RATED_VENUE_ID} vm`,
+        `DELETE /venues/${VENUE_ID} vm`,
+      ]),
+    );
+  });
+
+  it('passes when G1 has no rated Venues yet', async () => {
+    const prod = await fakeProdGateway({ noRatings: true });
+    const { code, stdout } = await demo(['scenario'], prod.env);
+    expect(code).toBe(0);
+    expect(stdout).toContain('PASS scenario');
+  });
+
+  it('fails when Places cached Rating differs from G1', async () => {
+    const prod = await fakeProdGateway({ placesRating: 2.0 });
+    const { code, stderr } = await demo(['scenario'], prod.env);
+    expect(code).not.toBe(0);
+    expect(stderr).toContain('4.5');
+  });
+
+  it('fails when G3 Billing never creates the venue charge', async () => {
+    const prod = await fakeProdGateway({ createCharge: false });
+    const { code, stderr } = await demo(['scenario'], prod.env);
+    expect(code).not.toBe(0);
+    expect(stderr).toContain('venue charge');
+  });
+
+  it('fails when G2 Event never transitions to CANCELLED', async () => {
+    const prod = await fakeProdGateway({ cancelEventOnBookingCancel: false });
+    const { code, stderr } = await demo(['scenario'], prod.env);
+    expect(code).not.toBe(0);
+    expect(stderr).toContain('CANCELLED');
+  });
+
+  it('refuses to run without demo account credentials from the environment', async () => {
+    const prod = await fakeProdGateway();
+    const { code, stderr } = await demo(['scenario'], { ...prod.env, DEMO_VENUE_MANAGER_PASSWORD: '' });
+    expect(code).not.toBe(0);
+    expect(stderr).toContain('DEMO_VENUE_MANAGER_PASSWORD');
+    expect(prod.calls.filter((c) => c.startsWith('POST /venues'))).toEqual([]);
   });
 });
