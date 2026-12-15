@@ -39,5 +39,5 @@ Places validates user tokens directly using Group 4's RS256 JWKS endpoint (`/.we
 - Decision 4 (2026-12-15) admits an internal caller by its address alone. What can go wrong:
   - **A peer's IP changes,** for example after an EC2 stop and start without an Elastic IP. Their calls then get `403` until we update the allowlist. We asked G2 and G3 whether their addresses are Elastic IPs.
   - **Anything else on G2's or G3's host can call our internal listener** as `events` or `tickets`.
-  - **The allowlist lives in Caddy, not in Places.** A deploy that skips the `Caddyfile` would expose the listener. `scripts/demo.sh` therefore checks that the internal host answers `403` to a caller outside the allowlist.
+  - **The allowlist lives in Caddy, not in Places.** A deploy that skips the `Caddyfile` would expose the listener, so we verify after deploy that the internal host answers `403` to a caller outside the allowlist.
   - TLS from Caddy keeps the `X-Service-Name` calls private in transit. The upgrade is the shared key considered above.

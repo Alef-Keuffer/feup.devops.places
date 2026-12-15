@@ -18,15 +18,15 @@ _Avoid_: Hall, space
 
 **Promoter**:
 A user who organises Events and books Venues for them.
-_Avoid_: Organiser, client
+_Avoid_: Organiser, client (except Group 4's `client` JWT role, package names, or verbatim quotes)
 
 **Venue Manager**:
 A user authorized to submit Venues to the platform; for any given Venue, the Venue Manager who submitted it is the only one allowed to change it, its Rooms and its Bookings, and may also be a Promoter.
-_Avoid_: Owner, landlord, admin
+_Avoid_: Owner, landlord, admin (except Group 4's `admin` JWT role)
 
 **Listed**:
 A Venue that appears in search and accepts new Bookings; a Venue is Listed as soon as it is submitted.
-_Avoid_: Published, active, approved
+_Avoid_: Published (except message-broker publishing in quotes or literal log strings), active, approved
 
 **Unlisted**:
 A Venue its Venue Manager has taken out of search; it accepts no new Bookings, but its existing Bookings stand.

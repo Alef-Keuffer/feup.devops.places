@@ -39,7 +39,7 @@ Figure \ref{fig:domain} shows the domain model. Its classes are the nouns of the
 - **Room** is part of a Venue's description. It has no price and is never booked on its own (FR-3).
 - **Booking** reserves a Venue for one Event and its Promoter, from a first to a last day, both included (FR-16). Its amount is fixed when it is created (FR-22), and its days never change (FR-23); a Rebooking replaces it with a new Booking (FR-19). Cancelling a Booking removes it, so its days are free at once (FR-31); who cancelled it and why travel in *Booking cancelled* (FR-32). A Booking that has ended stays until its Venue is removed.
 - **Rating** is Places' copy of the average Reviews computes for a Venue, with the time Reviews stamped it with, so that an older answer from Reviews can't replace a newer one (FR-33, FR-34). A Venue has no Rating until Places first reads one for it, and loses it when Reviews no longer lists the Venue.
-- **Event**, **Promoter** and **Venue Manager** belong to other groups: Events and Promoters to Promoters and Events (G2), users to Users (G4). Places keeps only their ids, the way Richardson's aggregates refer to each other by identity instead of by an object reference [@richardson2019, ch. 5]^["Another rule is that aggregates reference each other by identity (for example, primary key) instead of object references." (p. 156)]. It takes the Event and Promoter ids from Events' Booking requests and the Venue Manager's from the identity the Gateway forwards, and never asks the other groups about them.
+- **Event**, **Promoter** and **Venue Manager** belong to other groups: Events and Promoters to Promoters and Events (G2), users to Users (G4). Places keeps only their ids, the way Richardson's aggregates refer to each other by identity instead of by an object reference [@richardson2019, ch. 5]^["Another rule is that aggregates reference each other by identity (for example, primary key) instead of object references." (p. 156)]. It takes the Event and Promoter ids from Events' Booking requests and the Venue Manager's from the verified Bearer token (`sub`), and never asks the other groups about them.
 
 Two invariants hold at all times, even when requests arrive at the same moment. The database enforces both; for the first, that is the exclusion constraint of NFR-11.
 
@@ -52,7 +52,7 @@ Table \ref{tab:operations} lists every operation, with the actor that calls it, 
 
 | Operation | Kind | Actor | Story | Requirements |
 |----------------------------|------------|--------------------------|----------|----------------------------------|
-| `submitVenue` | Command | Venue Manager | US-5 | FR-1 to FR-5 |
+| `submitVenue` | Command | Venue Manager | US-5 | FR-1 to FR-5, FR-36 |
 | `updateVenue` | Command | Venue Manager | US-6 | FR-2, FR-5, FR-6, FR-22, FR-36 |
 | `unlistVenue` | Command | Venue Manager | US-7 | FR-7, FR-8, FR-36, NFR-2 |
 | `relistVenue` | Command | Venue Manager | US-7 | FR-7, FR-8, FR-36, NFR-2 |
@@ -72,7 +72,7 @@ Table \ref{tab:operations} lists every operation, with the actor that calls it, 
 
 These rules apply to every operation, so the specifications below don't repeat them:
 
-- Every operation a user calls carries the caller's user id, which the Gateway forwards. Places rejects a user request without it as unauthenticated (FR-35). The specifications call this user the *caller*. `requestBooking`, `findEventBooking` and `cancelBooking` are for Events alone, and Events and Tickets may call only the operations Table \ref{tab:operations} names them for; Places rejects any other call as forbidden (FR-37). The REST API section says how Places tells a call from Events apart from a user's.
+- Every operation a user calls carries a signed RS256 Bearer JWT issued by Users (G4), from which Places verifies and reads the caller's user id (`sub`) and roles (`roles`). Places rejects a user request without a valid token as unauthenticated (FR-35). The specifications call this user the *caller*. `requestBooking`, `findEventBooking` and `cancelBooking` are for Events alone, and Events and Tickets may call only the operations Table \ref{tab:operations} names them for; Places rejects any other call as forbidden (FR-37). The REST API section says how Places tells a call from Events apart from a user's.
 - When a precondition doesn't hold, Places rejects the operation and changes nothing. Where a requirement names the rejection (a conflict, or forbidden), the precondition says so; the REST API section maps every rejection to an error response.
 - A command that creates or cancels a Booking saves *Booking confirmed* or *Booking cancelled* with the change, in one database transaction, and Places publishes it to the broker afterwards. The specifications call this *queuing* the message: it is queued exactly when the change is saved, so it can't be lost (NFR-4). The Messaging and collaborations section explains how.
 - Every change is seen by the availability checks and searches Places answers after it (NFR-2).
@@ -89,7 +89,8 @@ Result
 :   The new Venue's id.
 
 Preconditions
-:   - The type is open-air, stadium, pavilion, auditorium, conference centre or other (FR-2).
+:   - The caller holds the `venue-manager` role; otherwise the submission is forbidden (FR-36).
+    - The type is open-air, stadium, pavilion, auditorium, conference centre or other (FR-2).
 
 Postconditions
 :   - A Venue exists with the given details and Rooms (FR-1, FR-3).
@@ -107,7 +108,7 @@ Result
 
 Preconditions
 :   - The Venue exists.
-    - The caller is its Venue Manager; otherwise the change is forbidden (FR-36).
+    - The caller holds the `venue-manager` role and is its Venue Manager; otherwise the change is forbidden (FR-36).
     - A new type, if given, is one of those in FR-2.
 
 Postconditions
@@ -125,7 +126,7 @@ Result
 
 Preconditions
 :   - The Venue exists and is Listed (FR-7).
-    - The caller is its Venue Manager; otherwise the change is forbidden (FR-36).
+    - The caller holds the `venue-manager` role and is its Venue Manager; otherwise the change is forbidden (FR-36).
 
 Postconditions
 :   - The Venue is Unlisted: it drops out of search, and Booking requests for it are rejected (FR-8).
@@ -141,7 +142,7 @@ Result
 
 Preconditions
 :   - The Venue exists and is Unlisted (FR-7).
-    - The caller is its Venue Manager; otherwise the change is forbidden (FR-36).
+    - The caller holds the `venue-manager` role and is its Venue Manager; otherwise the change is forbidden (FR-36).
 
 Postconditions
 :   - The Venue is Listed: it appears in search and accepts Booking requests again (FR-7, FR-8).
@@ -156,7 +157,7 @@ Result
 
 Preconditions
 :   - The Venue exists.
-    - The caller is its Venue Manager; otherwise the change is forbidden (FR-36).
+    - The caller holds the `venue-manager` role and is its Venue Manager; otherwise the change is forbidden (FR-36).
     - Every Booking at the Venue has ended (FR-9).
 
 Postconditions
@@ -215,7 +216,7 @@ Result
 
 Preconditions
 :   - The Venue exists.
-    - The caller is its Venue Manager; otherwise the cancellation is forbidden (FR-36).
+    - The caller holds the `venue-manager` role and is its Venue Manager; otherwise the cancellation is forbidden (FR-36).
     - The Booking exists and is at that Venue.
     - It has not ended (FR-30).
 
@@ -283,7 +284,7 @@ Result
 
 Preconditions
 :   - The Venue exists.
-    - The caller is its Venue Manager; otherwise the request is forbidden (FR-36).
+    - The caller holds the `venue-manager` role and is its Venue Manager; otherwise the request is forbidden (FR-36).
 
 Postconditions
 :   - Nothing has changed.
@@ -302,9 +303,9 @@ Preconditions
 Postconditions
 :   - Nothing has changed.
 
-## Operations triggered by messages
+## Operations triggered by messages or timers
 
-Two operations start not from a request but from a message another group sends through the broker. Places ignores *Event scheduled* and every other message on G2's exchange `events` (FR-27). The broker delivers each message at least once, so each operation has the same effect whether its message arrives once or twice (NFR-5). They have no preconditions: there is no caller to reject a message to, so a message that doesn't apply changes nothing.
+Two operations start not from a REST request: `handleEventCancelled` starts from a message Events sends through the broker, and `refreshRatings` starts from Places' own five-minute timer. Places ignores *Event scheduled* and every other message on G2's exchange `events` (FR-27). The broker delivers each message at least once, so `handleEventCancelled` has the same effect whether its message arrives once or twice (NFR-5). Neither has preconditions: there is no caller to reject a message or timer to, so a message that doesn't apply changes nothing.
 
 #### `handleEventCancelled` {.unnumbered .unlisted}
 

@@ -37,7 +37,7 @@ A microservice owns its data and decides what of it to share; other services get
 | Venues, their Rooms and details, Listed or Unlisted | Places | The source of truth. Other groups read a Venue by its id. |
 | Bookings, and so availability | Places | The source of truth. Events asks for a Booking, and Places accepts or rejects it. |
 | Rating | Places, as a copy of the average Reviews computes | Each Venue's Rating as Places last read it from Reviews, every five minutes, so that search never calls Reviews. The Messaging and collaborations section gives the reasons. |
-| Users and authentication | Users and the Gateway (G4) | Each Venue's Venue Manager by user id. Places trusts the user id the Gateway forwards with each request. |
+| Users and authentication | Users and the Gateway (G4) | Each Venue's Venue Manager by user id. Places validates each request's RS256 Bearer JWT against Users' JWKS to read `sub` and `roles`, and never trusts forwarded identity headers (ADR-0011). |
 | Events | Promoters and Events (G2) | The Event id and Promoter id on each Booking, taken from Events' Booking request. |
 | Bills | Billing (G3) | Nothing. Places publishes *Booking confirmed* with the amount, and Billing creates the bill; on *Booking cancelled*, Billing cancels the bill if it is unpaid. |
 | Tickets | Tickets (G3) | Nothing. Tickets reads a Venue's name and address from Places. |
