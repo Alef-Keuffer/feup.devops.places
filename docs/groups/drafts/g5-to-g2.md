@@ -24,7 +24,7 @@ Since our PR for issue #115, Places follows G4's broker rules:
 - dead-letter exchange `g5.dlx`;
 - a passive check of `events`, with no declare.
 
-It declares only `places`, which we own. So `blocks/g5.yaml` can connect Places as `g5-places` rather than `dcn_admin`, and build our current `main` instead of `846031b`.
+It declares only `places`, which we own. So [blocks/g5.yaml](https://github.com/FEUP-DevOps-26-27/Group-2/blob/main/deploy/integration/blocks/g5.yaml) can connect Places as `g5-places` rather than `dcn_admin`, and build our current `main` instead of `846031b`.
 
 ### 3. The end-to-end scenario
 
