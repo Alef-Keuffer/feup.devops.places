@@ -10,6 +10,9 @@ input-files:
   - ${.}/4a-service-apis-rest.md
   - ${.}/4b-service-apis-messaging.md
   - ${.}/4c-integration.md
+  - ${.}/6-resilience.md
+  - ${.}/7-observability.md
+  - ${.}/8-security.md
   - ${.}/5-open-points.md
   - ${.}/9-references-and-appendix.md
 pdf-engine: xelatex
