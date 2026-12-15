@@ -1,4 +1,4 @@
-import { execFile } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -216,7 +216,7 @@ async function fakePlaces(opts: { unknownVenueStatus?: number } = {}): Promise<F
     }
     if (route === 'POST /venues') {
       if (auth === undefined) return [401, problem(401)];
-      if (auth !== 'Bearer vm') return [403, problem(403)];
+      if (auth !== 'Bearer vm' && auth !== `Bearer ${jwt({ sub: 'vm@demo', roles: 'client,venue-manager' })}`) return [403, problem(403)];
       return [201, VENUE_BODY];
     }
     if (route === 'GET /venues') return [200, `[${VENUE_BODY}]`];
@@ -607,6 +607,29 @@ describe('demo.sh tokens (A5)', () => {
     expect(code).toBe(0);
   });
 
+  it('obtains fresh tokens for both local security checks when none are exported', async () => {
+    const places = await fakePlaces();
+    const env = {
+      ...places.env, ...(await users('client,promoter')),
+      DEMO_VENUE_MANAGER_TOKEN: '', DEMO_WRONG_ROLE_TOKEN: '',
+    };
+    const { code, stdout } = await demo(['security'], env);
+    expect(code).toBe(0);
+    expect(stdout).toContain('PASS security');
+    expect(stdout).not.toContain('.sig');
+    expect(places.calls).toContain(`public POST /venues Bearer ${jwt({ sub: 'p@demo', roles: 'client,promoter' })}`);
+  });
+
+  it('does not use saved accounts with a custom Users endpoint', async () => {
+    const url = await fakeListener(500, '{}');
+    const { code, stderr } = await demo(['tokens'], {
+      ...(await localStack()), DEMO_USERS_URL: url,
+      DEMO_VENUE_MANAGER_EMAIL: '', DEMO_VENUE_MANAGER_PASSWORD: '',
+    });
+    expect(code).not.toBe(0);
+    expect(stderr).toContain('DEMO_VENUE_MANAGER_PASSWORD');
+  });
+
   it('fails when a token lacks its role', async () => {
     const env = { ...(await localStack()), ...(await users('client')) };
     const { code, stderr } = await demo(['tokens'], env);
@@ -941,5 +964,22 @@ describe('docs/demo-runbook.md', () => {
     expect(content).toContain('Afonso da Cruz Pimenta');
     expect(content).toContain('Daniella De Leon');
     expect(content).toMatch(/TBD|team to (fill|confirm)/i);
+  });
+});
+
+describe('presenter controls', () => {
+  function preview(...args: string[]) {
+    return execFileSync('bash', ['scripts/present.sh', '--preview', ...args], { encoding: 'utf8' })
+      .split('\n').filter((line) => line.startsWith('places $ ')).map((line) => line.split(' ').pop());
+  }
+
+  it('previews the short talk and can resume without repeating production', () => {
+    expect(preview()).toEqual(['scenario', 'r1', 'r2', 'traffic', 'o2']);
+    expect(preview('--local')).toEqual(['r1', 'r2', 'traffic', 'o2']);
+    expect(preview('--from', 'traffic')).toEqual(['traffic', 'o2']);
+  });
+
+  it('keeps the complete presentation in runbook order', () => {
+    expect(preview('--full')).toEqual(RUNBOOK.map(([name]) => name));
   });
 });
