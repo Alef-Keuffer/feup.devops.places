@@ -58,15 +58,20 @@ afterEach(async () => {
   for (const dir of tempDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
-/** A fake listener that answers `/health/live` with the given status and body, and 404 elsewhere. */
-async function fakeListener(status: number, body: string): Promise<string> {
-  const server = http.createServer((req, res) => {
-    res.writeHead(req.url === '/health/live' ? status : 404, { 'content-type': 'application/json' });
-    res.end(req.url === '/health/live' ? body : '{}');
-  });
+/** Starts a fake listener on a free port and returns its URL. */
+async function listen(handler: http.RequestListener): Promise<string> {
+  const server = http.createServer(handler);
   servers.push(server);
   await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
   return `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+}
+
+/** A fake listener that answers `/health/live` with the given status and body, and 404 elsewhere. */
+function fakeListener(status: number, body: string): Promise<string> {
+  return listen((req, res) => {
+    res.writeHead(req.url === '/health/live' ? status : 404, { 'content-type': 'application/json' });
+    res.end(req.url === '/health/live' ? body : '{}');
+  });
 }
 
 /** A fake local stack: its internal listener answers `/health/live` as given, its public listener is up. */
@@ -125,6 +130,47 @@ describe('demo.sh <step>', () => {
     const { code, stderr } = await demo(['nope']);
     expect(code).not.toBe(0);
     expect(stderr).toContain("unknown step 'nope'");
+  });
+});
+
+/** A fake local stack that answers the requests of the `traffic` step; `publicVenues` is its public `/venues` status. */
+async function fakeTrafficStack(publicVenues = 401): Promise<Record<string, string>> {
+  const internal = await listen((req, res) => {
+    const service = req.headers['x-service-name'];
+    const path = (req.url ?? '').split('?')[0];
+    const status =
+      path === '/health/live' || (path === '/venues' && service === 'events') ? 200 : path === '/bookings' && service === 'tickets' ? 403 : 404;
+    res.writeHead(status, { 'content-type': 'application/json' });
+    res.end(path === '/health/live' ? '{"status":"ok"}' : '{}');
+  });
+  const pub = await listen((req, res) => {
+    res.writeHead(req.url === '/venues' ? publicVenues : 404);
+    res.end('{}');
+  });
+  return { DEMO_LOCAL_INTERNAL_URL: internal, DEMO_LOCAL_PUBLIC_URL: pub };
+}
+
+describe('demo.sh traffic', () => {
+  it('sends successful and failing requests and points at the Grafana panels', async () => {
+    const { code, stdout } = await demo(['traffic'], await fakeTrafficStack());
+    expect(stdout).toContain('/d/places-overview');
+    expect(stdout).toContain('PASS traffic');
+    expect(code).toBe(0);
+  });
+
+  it('fails loudly when a request does not answer the status it should', async () => {
+    const { code, stderr } = await demo(['traffic'], await fakeTrafficStack(200));
+    expect(code).not.toBe(0);
+    expect(stderr).toMatch(/FAIL GET .*\/venues\n  expected: 401 \n  actual:   200/);
+  });
+});
+
+describe('demo.sh r1 and r2', () => {
+  it.each(['r1', 'r2'])('%s stops nothing when this repository\'s Compose stack is not reachable', async (step) => {
+    const stack = await fakeStack(200, '{"status":"ok"}');
+    const { code, stderr } = await demo([step], { ...stack, DOCKER_HOST: 'unix:///nonexistent/docker.sock' });
+    expect(code).not.toBe(0);
+    expect(stderr).toContain('cannot list the local Compose stack');
   });
 });
 
