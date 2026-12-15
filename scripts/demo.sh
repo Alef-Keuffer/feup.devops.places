@@ -10,9 +10,19 @@
 #   local       DEMO_LOCAL_PUBLIC_URL (default http://localhost:8080) and
 #               DEMO_LOCAL_INTERNAL_URL (default http://localhost:8081); both must answer
 #   prod        DEMO_PROD_URL (no default until the production hosts exist)
-#   integrated  DEMO_INTEGRATED_URL (no default)
+#   integrated  DEMO_INTEGRATED_URL (default http://localhost:8080, G4's Gateway; set it empty to mark the
+#               stack down) and the containers of
+#               G4's Compose project dcn-integration
+# Other services the steps call:
+#   DEMO_REVIEWS_URL         G1 Reviews (default: the REVIEWS_URL that container places-1 runs with)
+#   DEMO_USERS_URL           G4's Gateway in front of the Users service (default: the live AWS Gateway)
+#   DEMO_VENUE_MANAGER_EMAIL, DEMO_VENUE_MANAGER_PASSWORD, DEMO_PROMOTER_EMAIL, DEMO_PROMOTER_PASSWORD
+#                            the demo accounts at G4 (no default; never committed)
+#   DEMO_LOCAL_RABBITMQ_URL  the local broker's management API (default http://localhost:15672), with
+#                            DEMO_RABBITMQ_USER and DEMO_RABBITMQ_PASSWORD (default places, as .env.example)
+#   DEMO_EVENT_TIMEOUT       seconds to wait for an event (default 10)
 # The local resilience and observability steps (r1, r2, traffic, o2) also use Docker Compose on this
-# repository's docker-compose.yml, jq, uuidgen, DEMO_LOCAL_LOKI_URL (default http://localhost:3100) and
+# repository's docker-compose.yml, jq, DEMO_LOCAL_LOKI_URL (default http://localhost:3100) and
 # DEMO_LOCAL_GRAFANA_URL (default http://localhost:3000).
 # Works with macOS's bash 3.2: no associative arrays, no mapfile.
 set -euo pipefail
@@ -20,7 +30,13 @@ set -euo pipefail
 LOCAL_PUBLIC_URL=${DEMO_LOCAL_PUBLIC_URL:-http://localhost:8080}
 LOCAL_INTERNAL_URL=${DEMO_LOCAL_INTERNAL_URL:-http://localhost:8081}
 PROD_URL=${DEMO_PROD_URL:-}
-INTEGRATED_URL=${DEMO_INTEGRATED_URL:-}
+INTEGRATED_URL=${DEMO_INTEGRATED_URL-http://localhost:8080}
+USERS_URL=${DEMO_USERS_URL:-https://lo3ybtubmd.execute-api.eu-north-1.amazonaws.com}
+RABBITMQ_URL=${DEMO_LOCAL_RABBITMQ_URL:-http://localhost:15672}
+RABBITMQ_USER=${DEMO_RABBITMQ_USER:-places}
+RABBITMQ_PASSWORD=${DEMO_RABBITMQ_PASSWORD:-places}
+DEMO_QUEUE=g5.demo.communication
+EVENT_TIMEOUT=${DEMO_EVENT_TIMEOUT:-10}
 LOCAL_LOKI_URL=${DEMO_LOCAL_LOKI_URL:-http://localhost:3100}
 LOCAL_GRAFANA_URL=${DEMO_LOCAL_GRAFANA_URL:-http://localhost:3000}
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -42,11 +58,11 @@ r2              local       R2        no    kill, then stop, places-1 under load
 traffic         local       O1        no    send 2xx, 401, 403 and 404 requests for the Grafana panels
 o2              local       O2        no    book with an X-Correlation-Id, find its log lines in Loki
 ci              local       I7,I4,I8  no    pending: CI runs, secret scan, issues and pull requests
-diagram         local       A1        no    pending: open the diagram, show every service running
-data            local       A3        no    pending: the cached Rating from G1 and how it arrived
-communication   local       A4        no    pending: one synchronous call and one event as they happen
-tokens          local       A5        no    pending: two users, two roles, the role each token carries
-integrated      integrated  G3        no    pending: docker compose ps on the shared compose.integration.yaml
+diagram         local       A1        no    docker compose ps: every service of docker-compose.yml runs
+data            local       A3        no    the call refreshRatings makes to G1, GET /api/v1/ratings/venues, then that Rating in Places
+communication   local       A4        no    POST /bookings as G2 answers 201, then BookingConfirmed arrives on exchange places
+tokens          local       A5        no    G4 POST /users/login as Venue Manager and Promoter, the roles each token carries
+integrated      integrated  G3        no    docker compose ps of the G4 compose.integration.yaml: every service runs
 '
 
 die() { echo "demo.sh: $*" >&2; exit 1; }
@@ -71,20 +87,64 @@ require_stack() {
   done
 }
 
-# expect METHOD URL STATUS BODY: fails loudly unless the response has STATUS and its body contains BODY.
+# call METHOD URL [CURL_ARGS...]: sets STATUS and BODY from the response; fails when nothing answers.
+call() {
+  local method=$1 url=$2 out
+  shift 2
+  out=$(curl -s --max-time 10 -X "$method" -w '\n%{http_code}' "$@" "$url") || die "$method $url: no response"
+  STATUS=${out##*$'\n'}
+  BODY=${out%$'\n'*}
+}
+
+# expect METHOD URL STATUS BODY [CURL_ARGS...]: fails loudly unless the response has STATUS and its body contains BODY.
 expect() {
-  local method=$1 url=$2 status=$3 body=$4 out actual_status actual_body
-  out=$(curl -s --max-time 10 -X "$method" -w '\n%{http_code}' "$url") || die "$method $url: no response"
-  actual_status=${out##*$'\n'}
-  actual_body=${out%$'\n'*}
-  if [ "$actual_status" != "$status" ] || [[ "$actual_body" != *"$body"* ]]; then
+  local method=$1 url=$2 status=$3 body=$4
+  shift 4
+  call "$method" "$url" "$@"
+  if [ "$STATUS" != "$status" ] || [[ "$BODY" != *"$body"* ]]; then
     {
       echo "FAIL $method $url"
       echo "  expected: $status $body"
-      echo "  actual:   $actual_status $actual_body"
+      echo "  actual:   $STATUS $BODY"
     } >&2
     exit 1
   fi
+}
+
+# json EXPR: prints the JavaScript EXPR evaluated on the JSON read from BODY, which it names `d`.
+json() {
+  printf '%s' "$BODY" | node -e '
+    let s = "";
+    process.stdin.on("data", (c) => (s += c)).on("end", () => {
+      const v = new Function("d", "return " + process.argv[1])(JSON.parse(s));
+      console.log(typeof v === "string" ? v : JSON.stringify(v));
+    });' "$1"
+}
+
+uuid() { node -e 'console.log(crypto.randomUUID())'; }
+
+# show_services COMPOSE_ARGS...: shows `docker compose ps` and sets STATES to "service state exit-code" lines.
+show_services() {
+  STATES=$(docker compose "$@" ps -a --format '{{.Service}} {{.State}} {{.ExitCode}}') || die "docker compose $* ps: failed"
+  docker compose "$@" ps -a
+}
+
+# require_running SERVICES: fails naming each of SERVICES that STATES does not show running.
+# A one-shot job that exited 0 (rabbitmq-init) counts as running.
+require_running() {
+  local bad
+  bad=$(printf '%s\n' "$STATES" | awk -v want="$(printf '%s' "$1" | tr '\n' ' ')" '
+    { state[$1] = $2; code[$1] = $3 }
+    END {
+      n = split(want, w, /[[:space:]]+/)
+      for (i = 1; i <= n; i++) {
+        s = w[i]
+        if (s == "") continue
+        if (!(s in state)) print s " (not started)"
+        else if (state[s] != "running" && !(state[s] == "exited" && code[s] == 0)) print s " (" state[s] ")"
+      }
+    }')
+  [ -z "$bad" ] || die "not running: $(printf '%s\n' "$bad" | paste -sd, -)"
 }
 
 step_health() { expect GET "$LOCAL_INTERNAL_URL/health/live" 200 '{"status":"ok"}'; }
@@ -117,16 +177,6 @@ until_true() {
 # Runs SQL from stdin in the local PostgreSQL, printing bare values.
 sql() { compose exec -T postgres sh -c 'psql -qAt -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"'; }
 
-uuid() { uuidgen | tr '[:upper:]' '[:lower:]'; }
-
-# call STATUS METHOD URL [CURL_ARGS...]: fails loudly unless the request answers STATUS.
-call() {
-  local want=$1 method=$2 url=$3 out
-  shift 3
-  out=$(curl -s --max-time 10 -X "$method" -w '\n%{http_code}' "$@" "$url") || die "$method $url: no response"
-  [ "${out##*$'\n'}" = "$want" ] || die "$method $url answered ${out##*$'\n'}, expected $want: ${out%$'\n'*}"
-}
-
 # Inserts a Venue straight into the local PostgreSQL and prints its id: submitting one through the API
 # needs a Venue Manager's token from G4.
 seed_venue() {
@@ -143,7 +193,7 @@ SQL
 
 # book CORRELATION_ID VENUE_ID: books the Venue as Events does, carrying the correlation id.
 book() {
-  call 201 POST "$LOCAL_INTERNAL_URL/bookings" -H 'X-Service-Name: events' -H 'Content-Type: application/json' \
+  expect POST "$LOCAL_INTERNAL_URL/bookings" 201 '' -H 'X-Service-Name: events' -H 'Content-Type: application/json' \
     -H "X-Correlation-Id: $1" \
     -d "{\"eventId\":\"$(uuid)\",\"promoterId\":\"$(uuid)\",\"venueId\":\"$2\",\"firstDay\":\"2027-03-01\",\"lastDay\":\"2027-03-02\"}"
   echo "  POST /bookings with X-Correlation-Id: $1 answered 201"
@@ -247,11 +297,11 @@ step_r2() {
 
 step_traffic() {
   local i
-  for ((i = 0; i < 30; i++)); do call 200 GET "$LOCAL_INTERNAL_URL/venues" -H 'X-Service-Name: events'; done
+  for ((i = 0; i < 30; i++)); do expect GET "$LOCAL_INTERNAL_URL/venues" 200 '' -H 'X-Service-Name: events'; done
   for ((i = 0; i < 10; i++)); do
-    call 401 GET "$LOCAL_PUBLIC_URL/venues"
-    call 403 GET "$LOCAL_INTERNAL_URL/bookings?eventId=$(uuid)" -H 'X-Service-Name: tickets'
-    call 404 GET "$LOCAL_INTERNAL_URL/no-such-route" -H 'X-Service-Name: events'
+    expect GET "$LOCAL_PUBLIC_URL/venues" 401 ''
+    expect GET "$LOCAL_INTERNAL_URL/bookings?eventId=$(uuid)" 403 '' -H 'X-Service-Name: tickets'
+    expect GET "$LOCAL_INTERNAL_URL/no-such-route" 404 '' -H 'X-Service-Name: events'
   done
   echo '  sent 30 x 200 (GET /venues), 10 x 401 (no token), 10 x 403 (tickets on /bookings), 10 x 404'
   echo "  Grafana: $LOCAL_GRAFANA_URL/d/places-overview, panels Request Rate, Error Rate (4xx / 5xx), p95 Latency"
@@ -276,6 +326,108 @@ step_o2() {
   echo "  Loki, {application=\"places\"} |= \"$cid\":"
   loki_lines "$cid" | sed 's/^/    /'
   echo "  Grafana: $LOCAL_GRAFANA_URL/d/places-overview?var-correlation_id=$cid"
+}
+
+step_diagram() {
+  local compose="$ROOT/docker-compose.yml"
+  show_services -f "$compose"
+  local services
+  services=$(docker compose -f "$compose" config --services) || die "docker compose config: failed"
+  [ -n "$services" ] || die "docker-compose.yml lists no services"
+  require_running "$services"
+}
+
+step_data() {
+  local reviews pairs pair id average rating
+  # The URL the running Places fetches from, so the step shows the call that brought the Rating.
+  reviews=${DEMO_REVIEWS_URL:-$(docker exec places-1 printenv REVIEWS_URL 2>/dev/null || true)}
+  [ -n "$reviews" ] ||
+    die "places-1 runs without REVIEWS_URL: set it in .env (G1: https://reviews-service-fhmv.onrender.com) and restart"
+  echo "refreshRatings calls GET $reviews/api/v1/ratings/venues"
+  call GET "$reviews/api/v1/ratings/venues"
+  [ "$STATUS" = 200 ] || die "G1 answered $STATUS $BODY"
+  echo "  -> $STATUS $BODY"
+  pairs=$(json 'd.map((r) => r.venueId + "=" + r.average).join(" ")') || die "G1 answered no list of Ratings: $BODY"
+  for pair in $pairs; do
+    id=${pair%%=*}
+    average=${pair#*=}
+    call GET "$LOCAL_INTERNAL_URL/venues/$id" -H 'X-Service-Name: events'
+    [ "$STATUS" = 200 ] || continue
+    echo "GET /venues/$id -> $STATUS $BODY"
+    rating=$(json 'd.rating')
+    [ "$rating" = "$average" ] ||
+      die "Venue $id: Places has Rating $rating, G1 has $average; wait for the next refreshRatings run, or restart places-1 and places-2"
+    return
+  done
+  die "no Venue rated at G1 exists on this stack: submit one, review it at G1, then wait for refreshRatings"
+}
+
+# login ROLE EMAIL_VAR PASSWORD_VAR: logs in at G4 and fails unless the token carries ROLE.
+login() {
+  local role=$1 email_var=$2 password_var=$3 roles
+  [ -n "${!email_var:-}" ] && [ -n "${!password_var:-}" ] || die "set $email_var and $password_var (the demo's $role account)"
+  # The body goes through stdin, so the password never shows in the process list.
+  local body
+  body=$(EMAIL=${!email_var} PASSWORD=${!password_var} node -e \
+    'console.log(JSON.stringify({ email: process.env.EMAIL, password: process.env.PASSWORD }))') ||
+    die "could not build the login body"
+  call POST "$USERS_URL/users/login" -H 'content-type: application/json' --data-binary @- <<<"$body"
+  [ "$STATUS" = 200 ] || die "login as ${!email_var}: $STATUS $BODY"
+  roles=$(json '[].concat(JSON.parse(Buffer.from(d.access_token.split(".")[1], "base64url")).roles ?? []).join(",")')
+  echo "${!email_var}: token carries roles=$roles"
+  [[ ",$roles," == *",$role,"* ]] || die "${!email_var}'s token lacks the $role role"
+}
+
+step_tokens() {
+  login venue-manager DEMO_VENUE_MANAGER_EMAIL DEMO_VENUE_MANAGER_PASSWORD
+  login promoter DEMO_PROMOTER_EMAIL DEMO_PROMOTER_PASSWORD
+}
+
+# rabbit_auth: curl's config for the broker login, read from stdin so the password stays out of argv.
+rabbit_auth() { printf 'user = "%s:%s"\n' "$RABBITMQ_USER" "$RABBITMQ_PASSWORD"; }
+
+# rabbit METHOD PATH [BODY]: calls the local broker's management API.
+rabbit() {
+  call "$1" "$RABBITMQ_URL/api/$2" -K - -H 'content-type: application/json' ${3:+-d "$3"} <<<"$(rabbit_auth)"
+  [[ $STATUS == 2?? ]] || die "RabbitMQ $1 /api/$2: $STATUS $BODY"
+}
+
+step_communication() {
+  local queue=$DEMO_QUEUE venue booking day i
+  # A queue of the demo's own, bound as G3 Billing's is, so the demo takes no event from a real consumer.
+  rabbit PUT "queues/%2F/$queue" '{"durable":false,"auto_delete":false}'
+  trap 'rabbit_auth | curl -s -o /dev/null -K - -X DELETE "$RABBITMQ_URL/api/queues/%2F/$DEMO_QUEUE"' EXIT
+  rabbit POST "bindings/%2F/e/places/q/$queue" '{"routing_key":"BookingConfirmed"}'
+
+  call GET "$LOCAL_INTERNAL_URL/venues" -H 'X-Service-Name: events'
+  venue=$(json 'd[0]?.id ?? ""')
+  [ -n "$venue" ] || die "no listed Venue on this stack: submit one first"
+  # A random day far ahead, so a rehearsal's Booking does not clash with the last one.
+  day=$((2090 + RANDOM % 10))-$(printf %02d $((1 + RANDOM % 12)))-$(printf %02d $((1 + RANDOM % 28)))
+
+  echo "Synchronous: G2 calls POST /bookings on the internal listener (X-Service-Name: events)"
+  call POST "$LOCAL_INTERNAL_URL/bookings" -H 'X-Service-Name: events' -H 'content-type: application/json' \
+    -d "{\"eventId\":\"$(uuid)\",\"promoterId\":\"$(uuid)\",\"venueId\":\"$venue\",\"firstDay\":\"$day\",\"lastDay\":\"$day\"}"
+  echo "  -> $STATUS $BODY"
+  [ "$STATUS" = 201 ] || die "POST /bookings: expected 201, got $STATUS $BODY"
+  booking=$(json 'd.id')
+
+  echo "Asynchronous: the outbox publishes BookingConfirmed on exchange places"
+  for ((i = 0; i < EVENT_TIMEOUT; i++)); do
+    rabbit POST "queues/%2F/$queue/get" '{"count":10,"ackmode":"ack_requeue_false","encoding":"auto"}'
+    if [[ $BODY == *"$booking"* ]]; then
+      echo "  -> places/BookingConfirmed $(BOOKING=$booking json 'd.find((m) => m.payload.includes(process.env.BOOKING)).payload')"
+      return
+    fi
+    sleep 1
+  done
+  die "no BookingConfirmed event for Booking $booking within ${EVENT_TIMEOUT}s"
+}
+
+step_integrated() {
+  show_services -p dcn-integration
+  [ -n "$STATES" ] || die "stack 'integrated' is not up: G4's Compose project dcn-integration has no containers"
+  require_running "$(printf '%s\n' "$STATES" | awk '{ print $1 }')"
 }
 
 run_step() {
