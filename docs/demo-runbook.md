@@ -1,0 +1,114 @@
+# Final Demo Runbook
+
+> **Source of truth for steps:** run `./scripts/demo.sh plan` to print the ordered step table, target stack (`prod`, `local`, or `integrated`), rubric item, safety flag, and what each step runs (per `docs/grilling/2026-12-15-integration-and-demo.md` decision 4, ADR-0013, and ADR-0011 decision 4). Run a single step with `./scripts/demo.sh <step>`.
+>
+> This runbook holds only what code cannot hold: the pre-demo checklist, the 20-minute timing budget, who speaks at each step, and the Q&A ownership map.
+
+## Pre-demo checklist
+
+Time spent fixing setup counts against the 20-minute slot (`docs/project-grading-rubric.md`, "Final demo"). Complete every item below before the timer starts.
+
+### 1. Production stack (`prod`) — check T-60 min
+
+- [ ] Confirm the overnight `demo-smoke.yml` workflow run on GitHub Actions is green.
+- [ ] Verify the EC2 `t3.small` host (`i-04db750d86a49cf2f`, `eu-north-1`, Elastic IP `16.170.80.134`) is running the Delivery 2 tag (deployed with `./scripts/deploy.sh ec2-user@places.16-170-80-134.sslip.io delivery-2`; SSH `ssh -i ~/.ssh/id_ed25519 ec2-user@16.170-80-134`, checkout at `~/feup.devops.places`, `.env` mode `600` on host only with `PROD_RABBITMQ_URL`, `PROD_REVIEWS_URL`, `PUBLIC_HOST`, `INTERNAL_HOST`).
+- [ ] Confirm all five production containers (`postgres`, `places-1`, `places-2`, `nginx`, `caddy`) are up and healthy.
+- [ ] Confirm production endpoints and peer wiring:
+  - Public host (`PUBLIC_HOST` / G4 `g5Url`): `https://places.16-170-80-134.sslip.io`.
+  - Internal host (`INTERNAL_HOST` / G2 `PLACES_API_URL` & G3 `PLACES_URL`): `https://places-internal.16-170-80-134.sslip.io` (Caddy IP-allowlisted for G2 `51.21.190.127` and G3 `13.53.98.231`; `403` from all other IPs).
+  - G4 AWS Gateway (`https://lo3ybtubmd.execute-api.eu-north-1.amazonaws.com`) routes `/venues` to our public host.
+  - G1 Reviews (`https://reviews-service-fhmv.onrender.com/api/v1/ratings/venues`) answers `200` (warm up Render free tier before the slot).
+
+### 2. Local stack (`local`) — start T-30 min
+
+- [ ] Start from a fresh clone of this repository with `.env` copied from `.env.example` (never committed) and `REVIEWS_URL=https://reviews-service-fhmv.onrender.com` set.
+- [ ] Run the initial `docker compose up -d --build` (the fresh-clone setup for I5 happens here; the `compose` step only runs `down`/`up` and verifies a Venue persists).
+- [ ] Prepare the G1 `Rating` precondition for `data`: submit a Venue locally, post a review for that Venue ID at G1 Reviews, and either wait up to 5 minutes (`RATINGS_REFRESH_INTERVAL_MS=300000`) for `refreshRatings` or restart `places-1` and `places-2` so the cached `Rating` populates immediately.
+- [ ] Note: `r1` and `o2` insert their own demo Venue straight into local PostgreSQL, so no manual seeding is needed for them.
+- [ ] If asked to run `npm test` locally on macOS with Colima, export `DOCKER_HOST="unix://${HOME}/.colima/default/docker.sock"`, `TESTCONTAINERS_DOCKER_SOCKET_OVERRIDE=/var/run/docker.sock`, and `TESTCONTAINERS_RYUK_DISABLED=true`.
+
+### 3. Integrated stack (`integrated`) — start T-20 min
+
+- [ ] Pull `FEUP-DevOps-26-27/group4` (with [integration/g5.yaml](https://github.com/FEUP-DevOps-26-27/group4/blob/main/integration/g5.yaml) at our Delivery 2 tag and `REVIEWS_URL` set) and start Compose project `dcn-integration` (`docker compose -p dcn-integration -f compose.integration.yaml up -d`).
+- [ ] Avoid the `localhost:8080` port collision with local Nginx: run `dcn-integration` on a second presenter laptop, or bind G4's Gateway to a different host port and export `DEMO_INTEGRATED_URL`.
+- [ ] Confirm every service in `dcn-integration` is running (`docker compose -p dcn-integration ps`).
+
+### 4. Dashboards and browser tabs — open T-15 min
+
+- [ ] **Grafana Places Overview:** `http://localhost:3000/d/places-overview` (O1 metrics panels and O2 Loki log panel with `var-correlation_id`).
+- [ ] **Prometheus:** `http://localhost:9090` (optional scrape backup for O1).
+- [ ] **RabbitMQ Management UI:** `http://localhost:15672` (optional broker view for `places`, `events`, and `g5.event-cancelled`).
+- [ ] **OpenAPI / Swagger UI:** `http://localhost:8080/docs` and `openapi.yaml` open in the editor (for I2).
+- [ ] **Delivery 2 Report PDF:** open at the A1 architecture diagram (for `diagram`).
+- [ ] **GitHub repository:** Actions (`ci.yml`), Issues, and Merged PRs tabs ready (for `ci`).
+
+### 5. Accounts, tokens, and CLI tools — verify T-15 min
+
+- [ ] Export credentials and tokens in the presenter shell (never commit or echo them):
+  - Production and login (`scenario`, `tokens`): `DEMO_VENUE_MANAGER_EMAIL`, `DEMO_VENUE_MANAGER_PASSWORD`, `DEMO_PROMOTER_EMAIL`, `DEMO_PROMOTER_PASSWORD` (and optional `DEMO_RATED_VENUE_ID`).
+  - Local API and RBAC (`ops`, `compose`, `security`, `event`): `DEMO_VENUE_MANAGER_TOKEN` (role `venue-manager`) and `DEMO_WRONG_ROLE_TOKEN` (role without `venue-manager`, e.g. G4 `client`).
+  - Local RabbitMQ (`event`, `communication`): `DEMO_LOCAL_RABBITMQ_URL` (default `http://localhost:15672`), `DEMO_RABBITMQ_USER`, `DEMO_RABBITMQ_PASSWORD` (default `places`).
+- [ ] Confirm required CLI tools are installed and ready: `docker` (Compose v2.24+), `curl`, `node` (>=24), `jq`, `gh` (`gh auth status`), and `gitleaks`.
+
+### 6. Rehearsal check — run T-10 min
+
+- [ ] Run `./scripts/demo.sh rehearse prod` to verify production and live peer services (`scenario` cleans up its temporary Venue automatically).
+- [ ] Run `./scripts/demo.sh rehearse local` to verify local stack liveness, OpenAPI checks, and CI/secret-scan access.
+- [ ] Or run `./scripts/demo.sh rehearse` across all safe steps once stacks are up.
+
+---
+
+## Timings and speakers (20:00 total)
+
+Budget from `docs/project-grading-rubric.md`: **5:00 Scenario** (`00:00–05:00`), **10:00 Checks** (`05:00–15:00`), **5:00 Questions** (`15:00–20:00`). Run `./scripts/demo.sh plan` for each step's stack, rubric item, and execution details.
+
+### Part 1 — Scenario (5:00)
+
+| Step | Duration | Window | Speaker | Presenter cue |
+|---|---:|---|---|---|
+| `scenario` | 5:00 | 00:00–05:00 | Alef Keuffer | Terminal (`prod`); narrate cross-group flow and leave brief buffer for live peer latency |
+
+### Part 2 — Checks (10:00)
+
+| Step | Duration | Window | Speaker | Presenter cue |
+|---|---:|---|---|---|
+| `health` | 0:15 | 05:00–05:15 | Alef Keuffer | Terminal (`local`); quick switch from `prod` to `local` |
+| `ops` | 0:45 | 05:15–06:00 | Daniella De Leon | Terminal (`local`); ready to run any 3 operations the graders pick |
+| `compose` | 0:45 | 06:00–06:45 | Afonso da Cruz Pimenta | Terminal (`local`); mention fresh clone was built pre-demo |
+| `openapi` | 0:30 | 06:45–07:15 | Daniella De Leon | Terminal + `openapi.yaml` / Swagger UI tab |
+| `security` | 0:30 | 07:15–07:45 | Alef Keuffer | Terminal (`local`); highlight `401`, `403`, `201` |
+| `event` | 0:30 | 07:45–08:15 | Alef Keuffer | Terminal (`local`) + RabbitMQ UI optional |
+| `r1` | 1:15 | 08:15–09:30 | Alef Keuffer | Terminal (`local`) + Grafana Loki link printed at end |
+| `r2` | 1:15 | 09:30–10:45 | Afonso da Cruz Pimenta | Terminal (`local`); wait for `places-1` healthcheck |
+| `traffic` | 0:45 | 10:45–11:30 | Afonso da Cruz Pimenta | Switch to Grafana Overview dashboard panels |
+| `o2` | 0:45 | 11:30–12:15 | Afonso da Cruz Pimenta | Open Grafana URL with `var-correlation_id` |
+| `ci` | 0:45 | 12:15–13:00 | Afonso da Cruz Pimenta | Terminal + GitHub Actions / Issues / PRs tabs |
+| `diagram` | 0:30 | 13:00–13:30 | Alef Keuffer | Report PDF A1 diagram side-by-side with terminal |
+| `data` | 0:30 | 13:30–14:00 | Alef Keuffer | Terminal (`local`); point to G1 `Rating` match |
+| `communication` | 0:30 | 14:00–14:30 | Alef Keuffer | Terminal (`local`) |
+| `tokens` | 0:15 | 14:30–14:45 | Alef Keuffer | Terminal (`local`) |
+| `integrated` | 0:15 | 14:45–15:00 | Alef Keuffer | Second laptop / terminal (`integrated`) |
+
+### Part 3 — Questions (5:00)
+
+- **Questions (Q&A):** `5:00` (`15:00–20:00`) — routed to individual members using the Q&A ownership map below.
+
+> Speaker assignments above reflect primary repository authorship; confirm any hand-offs with the team before the demo.
+
+---
+
+## Q&A ownership map
+
+| System area | Rubric items | Primary speaker | Backup / co-presenter |
+|---|---|---|---|
+| Architecture, domain model & service boundaries (`GLOSSARY.md`, ADRs) | A1, A2 | Alef Keuffer | Daniella De Leon |
+| Venues CRUD, lifecycle (`Listed`/`Unlisted`, `deleteVenue`), search & availability | I1, I2, A2 | Daniella De Leon | Al Mahmud Sarker *(team to confirm)* |
+| OpenAPI contract (`openapi.yaml`), Zod validation & RFC 9457 errors | I2 | Daniella De Leon | Afonso da Cruz Pimenta |
+| Bookings, Rebooking, PostgreSQL `btree_gist` exclusion constraint & Lisbon clock | A3, I1 | Alef Keuffer | *(TBD — team to fill)* |
+| Cached Venue `Rating` & G1 Reviews polling (`refreshRatings`, ADR-0002) | A3 | Alef Keuffer | *(TBD — team to fill)* |
+| Transactional outbox, RabbitMQ messaging & idempotent `EventCancelled` consumer | A4, I6, R1 | Alef Keuffer | *(TBD — team to fill)* |
+| Authentication, RS256 JWKS JWT validation, listener split & Caddy IP allowlist (ADR-0011) | A5, I3, I4 | Alef Keuffer | *(TBD — team to fill)* |
+| Multi-stage Dockerfile, HA Compose, Nginx load balancing & graceful shutdown (ADR-0012) | I5, R2 | Afonso da Cruz Pimenta | Alef Keuffer |
+| Observability: Prometheus `/metrics`, Grafana dashboard, Pino + Loki & Tempo tracing | O1, O2 | Afonso da Cruz Pimenta | Sergio Miguel Cardoso Almeida *(team to confirm)* |
+| GitHub Actions CI, coverage gate, `gitleaks` & project management | I4, I7, I8 | Afonso da Cruz Pimenta | Alef Keuffer |
+| Production EC2 + Caddy deploy, G4 AWS Gateway & `compose.integration.yaml` (ADR-0013) | G1, G2, G3 | Alef Keuffer | Afonso da Cruz Pimenta |

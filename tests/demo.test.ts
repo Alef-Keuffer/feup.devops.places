@@ -167,12 +167,13 @@ describe('demo.sh traffic', () => {
 });
 
 describe('demo.sh r1 and r2', () => {
+  // Real `docker compose` with an unreachable socket: a cold Docker CLI on a loaded CI runner can exceed the 5 s default timeout.
   it.each(['r1', 'r2'])('%s stops nothing when this repository\'s Compose stack is not reachable', async (step) => {
     const stack = await fakeStack(200, '{"status":"ok"}');
     const { code, stderr } = await demo([step], { ...stack, DOCKER_HOST: 'unix:///nonexistent/docker.sock' });
     expect(code).not.toBe(0);
     expect(stderr).toContain('cannot list the local Compose stack');
-  });
+  }, 60_000);
 });
 
 const VENUE_ID = '11111111-1111-4111-8111-111111111111';
@@ -858,5 +859,87 @@ describe('demo.sh scenario (G1, G2)', () => {
     expect(code).not.toBe(0);
     expect(stdout).toContain('RUN scenario (prod)');
     expect(stderr).toContain('FAIL scenario (prod)');
+  });
+});
+
+describe('docs/demo-runbook.md', () => {
+  const runbookPath = 'docs/demo-runbook.md';
+
+  it('points to demo.sh plan and repeats none of its step descriptions', async () => {
+    const content = readFileSync(runbookPath, 'utf8');
+    expect(content).toContain('demo.sh plan');
+
+    const { code, stdout } = await demo(['plan']);
+    expect(code).toBe(0);
+    const descriptions = stdout
+      .trim()
+      .split('\n')
+      .slice(1)
+      .map((line) => line.trim().split(/\s+/).slice(4).join(' '));
+    for (const description of descriptions) {
+      expect(content).not.toContain(description);
+    }
+  });
+
+  it('covers all three stacks, dashboards, and demo.sh rehearse in the pre-demo checklist', () => {
+    const content = readFileSync(runbookPath, 'utf8');
+    expect(content).toMatch(/production/i);
+    expect(content).toMatch(/local/i);
+    expect(content).toMatch(/integrated/i);
+    expect(content).toMatch(/Grafana/i);
+    expect(content).toContain('demo.sh rehearse');
+  });
+
+  it('assigns a timing and a speaker to every step of demo.sh plan and totals 20 minutes', async () => {
+    const content = readFileSync(runbookPath, 'utf8');
+    const { code, stdout } = await demo(['plan']);
+    expect(code).toBe(0);
+    const steps = planRows(stdout).map((row) => row[0]!);
+
+    // Match markdown table rows of the form: | `step` | ... | M:SS | ... | Speaker |
+    const tableRows = content
+      .split('\n')
+      .filter((line) => /^\|\s*`[a-z0-9_-]+`\s*\|/.test(line))
+      .map((line) =>
+        line
+          .split('|')
+          .slice(1, -1)
+          .map((cell) => cell.trim()),
+      );
+
+    const listedSteps = tableRows.map((cells) => cells[0]!.replace(/^`|`$/g, ''));
+    expect(listedSteps).toEqual(steps);
+
+    let checksSeconds = 0;
+    let scenarioSeconds = 0;
+    for (const cells of tableRows) {
+      const step = cells[0]!.replace(/^`|`$/g, '');
+      const durationCell = cells[1] ?? '';
+      const speakerCell = cells[3] ?? '';
+      const match = /^(\d+):(\d{2})$/.exec(durationCell);
+      expect(match, `step ${step} duration '${durationCell}' should be M:SS`).not.toBeNull();
+      expect(speakerCell.length, `step ${step} must name a speaker`).toBeGreaterThan(0);
+
+      const seconds = Number(match![1]) * 60 + Number(match![2]);
+      if (step === 'scenario') {
+        scenarioSeconds += seconds;
+      } else {
+        checksSeconds += seconds;
+      }
+    }
+
+    // 5 min scenario + 10 min checks (+ 5 min Q&A = 20 min total).
+    expect(scenarioSeconds).toBe(5 * 60);
+    expect(checksSeconds).toBe(10 * 60);
+    expect(content).toMatch(/Questions.*5:00|5\s*min.*Questions|5:00.*Q&A/i);
+  });
+
+  it('includes a Q&A ownership map naming members and marking team-fillable entries', () => {
+    const content = readFileSync(runbookPath, 'utf8');
+    expect(content).toMatch(/##\s+Q&A ownership map/i);
+    expect(content).toContain('Alef Keuffer');
+    expect(content).toContain('Afonso da Cruz Pimenta');
+    expect(content).toContain('Daniella De Leon');
+    expect(content).toMatch(/TBD|team to (fill|confirm)/i);
   });
 });
