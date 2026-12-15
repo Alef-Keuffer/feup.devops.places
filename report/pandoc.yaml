@@ -9,6 +9,7 @@ input-files:
   - ${.}/3-services.md
   - ${.}/4a-service-apis-rest.md
   - ${.}/4b-service-apis-messaging.md
+  - ${.}/4c-integration.md
   - ${.}/5-open-points.md
   - ${.}/9-references-and-appendix.md
 pdf-engine: xelatex
