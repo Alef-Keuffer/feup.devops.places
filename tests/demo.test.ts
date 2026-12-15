@@ -167,12 +167,13 @@ describe('demo.sh traffic', () => {
 });
 
 describe('demo.sh r1 and r2', () => {
+  // Real `docker compose` with an unreachable socket: a cold Docker CLI on a loaded CI runner can exceed the 5 s default timeout.
   it.each(['r1', 'r2'])('%s stops nothing when this repository\'s Compose stack is not reachable', async (step) => {
     const stack = await fakeStack(200, '{"status":"ok"}');
     const { code, stderr } = await demo([step], { ...stack, DOCKER_HOST: 'unix:///nonexistent/docker.sock' });
     expect(code).not.toBe(0);
     expect(stderr).toContain('cannot list the local Compose stack');
-  });
+  }, 60_000);
 });
 
 const VENUE_ID = '11111111-1111-4111-8111-111111111111';
