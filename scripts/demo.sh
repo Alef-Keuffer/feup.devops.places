@@ -674,17 +674,31 @@ step_integrated() {
   require_running "$(printf '%s\n' "$STATES" | awk '{ print $1 }')"
 }
 
+CURRENT_STEP=''
+on_step_exit() {
+  local status=$?
+  if [ "$status" -ne 0 ] && [ -n "$CURRENT_STEP" ]; then
+    echo "FAIL $CURRENT_STEP" >&2
+  fi
+}
+
 run_step() {
   local name=$1 r stack
   r=$(row "$name") || die "unknown step '$name' (see: demo.sh plan)"
   stack=$(echo "$r" | awk '{ print $2 }')
   echo "RUN $name ($stack)"
-  require_stack "$stack"
-  if declare -F "step_$name" >/dev/null; then
-    "step_$name"
-  else
-    die "step '$name' is not written yet"
-  fi
+  CURRENT_STEP="$name ($stack)"
+  trap on_step_exit EXIT
+  (
+    require_stack "$stack"
+    if declare -F "step_$name" >/dev/null; then
+      "step_$name"
+    else
+      die "step '$name' is not written yet"
+    fi
+  )
+  CURRENT_STEP=''
+  trap - EXIT
   echo "PASS $name"
 }
 

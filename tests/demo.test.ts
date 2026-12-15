@@ -849,7 +849,16 @@ describe('demo.sh scenario (G1, G2)', () => {
     const { code, stderr } = await demo(['scenario'], { ...prod.env, DEMO_VENUE_MANAGER_PASSWORD: '' });
     expect(code).not.toBe(0);
     expect(stderr).toContain('DEMO_VENUE_MANAGER_PASSWORD');
+    expect(stderr).toContain('FAIL scenario (prod)');
     expect(prod.calls.filter((c) => c.startsWith('POST /venues'))).toEqual([]);
+  });
+
+  it('rehearse prod fails naming the failing step when scenario fails', async () => {
+    const prod = await fakeProdGateway({ cancelEventOnBookingCancel: false });
+    const { code, stdout, stderr } = await demo(['rehearse', 'prod'], prod.env);
+    expect(code).not.toBe(0);
+    expect(stdout).toContain('RUN scenario (prod)');
+    expect(stderr).toContain('FAIL scenario (prod)');
   });
 });
 
