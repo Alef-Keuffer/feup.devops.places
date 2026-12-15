@@ -13,7 +13,7 @@ The report uses these terms with these meanings only.
 | Venue | A physical site submitted to the platform, with an address, images and a Rating. It is the unit a Promoter books for an Event. |
 | Room | A named part of a Venue, shown in the Venue's description with its own capacity, area and layout. A Room is never booked on its own. |
 | Promoter | A user who organises Events and books Venues for them. |
-| Venue Manager | The user who submits a Venue to the platform and the only one allowed to change it and its Rooms. The same person may also be a Promoter. |
+| Venue Manager | A user authorized to submit Venues to the platform; for any given Venue, the Venue Manager who submitted it is the only one allowed to change it, its Rooms and its Bookings, and may also be a Promoter. |
 | Listed | A Venue that appears in search and accepts new Bookings. A Venue is Listed as soon as it is submitted. |
 | Unlisted | A Venue its Venue Manager has taken out of search. It accepts no new Bookings, but its existing Bookings stand. |
 | Booking | A Venue reserved for one Event over consecutive whole days. An Event holds at most one Booking, and a Venue is available exactly when no Booking overlaps the requested days. |
@@ -30,7 +30,7 @@ On Wiegers and Beatty's context diagram, an external entity may be a user class 
 | Events (G2) | Service | Read Venues, book a Venue for an Event, and read and cancel that Booking. Tells Places when an Event is cancelled, and learns when Places cancels a Booking. |
 | Reviews (G1) | Service | Nothing. Reviews decides who may rate a Venue and computes each Venue's Rating, which Places reads from it. |
 | Billing and Tickets (G3) | Service | Billing bills the Promoter for each Booking, and cancels the bill if the Booking is cancelled before it is paid. Tickets reads a Venue's name and address to print on tickets. |
-| Gateway (G4) | Service | Checks each user's token and forwards the user's id to Places. G4 also runs the message broker. |
+| Gateway (G4) | Service | Checks each user's token at the edge and forwards `Authorization: Bearer <jwt>` to Places. G4 also runs Users and the message broker. |
 
 Figure \ref{fig:context} shows these actors around Places in a context diagram [@wiegers2013, ch. 5]^["The context diagram visually illustrates this boundary. It identifies external entities (also called terminators) outside the system that interface to it in some way, as well as data, control, and material flows between the terminators and the system." (p. 92); "The entire system is depicted as a single circle; the context diagram deliberately provides no visibility into the system’s internal objects, processes, or data." (p. 93)]. It shows what flows between them, not how: the Service APIs and collaborations section says which flows are REST calls and which are messages through the broker.
 
@@ -53,7 +53,7 @@ Figure \ref{fig:context} shows these actors around Places in a context diagram [
 
   \draw[flow] (promoter) -- node[label, left] {searches,\\availability checks} (gateway);
   \draw[flow] (manager) -- node[label, left] {Venue changes,\\Booking lists,\\cancellations} (gateway);
-  \draw[flow] (gateway) -- node[label, above] {requests with\\user id} (places);
+  \draw[flow] (gateway) -- node[label, above] {requests with\\Bearer JWT} (places);
 
   \draw[flow] ([xshift=-4mm]events.south) -- node[label, left] {Venue reads,\\Booking requests,\\Booking reads,\\Booking cancellations,\\\emph{Event cancelled}} ([xshift=-4mm]places.north);
   \draw[flow] ([xshift=4mm]places.north) -- node[label, right] {\emph{Booking cancelled}} ([xshift=4mm]events.south);
@@ -165,18 +165,18 @@ Requirements: FR-16, FR-19, FR-22, FR-23, FR-25 to FR-27, FR-30 to FR-32, FR-38.
 
 *Scenario: the Venue is Listed at once.*
 
-| **Given** a user
+| **Given** a user with the `venue-manager` role
 | **When** they submit a Venue of type auditorium with three Rooms
 | **Then** the Venue is Listed and appears in search straight away, with 3 Rooms
 | **And** that user is its Venue Manager
 
 *Scenario: an unknown type.*
 
-| **Given** a user
+| **Given** a user with the `venue-manager` role
 | **When** they submit a Venue of type "barn"
 | **Then** Places rejects the submission
 
-Requirements: FR-1 to FR-5, FR-35.
+Requirements: FR-1 to FR-5, FR-35, FR-36.
 
 **US-6 Keep a Venue up to date.** As a Venue Manager, I want to change my Venue's description, Rooms and price per day, so that Promoters see current information.
 
@@ -307,7 +307,7 @@ Each requirement is a "shall" statement for which a tester can devise a test [@w
 
 | ID | Requirement |
 |-------|------------------------------------------------------------------------------|
-| FR-1 | Places shall let a user submit a Venue with: a name; an address, including its city; coordinates (latitude and longitude); a capacity in persons; an area in square metres; a price per day in EUR; a type; images; equipment, as items with quantities; and Rooms. |
+| FR-1 | Places shall let a user with the `venue-manager` role submit a Venue with: a name; an address, including its city; coordinates (latitude and longitude); a capacity in persons; an area in square metres; a price per day in EUR; a type; images; equipment, as items with quantities; and Rooms. |
 | FR-2 | Places shall accept only these Venue types: open-air, stadium, pavilion, auditorium, conference centre, other. |
 | FR-3 | Places shall keep each Room with a name, a capacity, an area and a layout image, and no price, and shall give a Venue's number of Rooms as the count of its Rooms. |
 | FR-4 | Places shall make a submitted Venue Listed at once, with no approval step. |
@@ -367,8 +367,8 @@ Each requirement is a "shall" statement for which a tester can devise a test [@w
 
 | ID | Requirement |
 |-------|------------------------------------------------------------------------------|
-| FR-35 | Places shall take the caller's user id from what the Gateway forwards with each user request, and shall reject a user request that carries none as unauthenticated. |
-| FR-36 | Places shall reject as forbidden any change to a Venue (update, unlist, relist or delete), any request for its Bookings, and any cancellation of its Bookings, from a user who is not that Venue's Venue Manager. |
+| FR-35 | Places shall validate each user request's RS256 Bearer JWT against Users' (G4) JWKS to obtain the caller's user id (`sub`) and roles (`roles`), and shall reject a user request without a valid token as unauthenticated. |
+| FR-36 | Places shall reject as forbidden a Venue submission from a user without the `venue-manager` role, and any change to a Venue (update, unlist, relist or delete), any request for its Bookings, and any cancellation of its Bookings from a user who lacks the `venue-manager` role or is not that Venue's Venue Manager. |
 | FR-37 | Places shall reject as forbidden a Booking request or a cancellation of a Booking by its id from a user, and any request from Events or Tickets for an operation not theirs: Events may search and read Venues, request Bookings, read an Event's Booking and cancel a Booking by its id, and Tickets may read a Venue. |
 
 ## Non-functional requirements
@@ -408,7 +408,7 @@ Each non-functional requirement comes with the measure that decides whether Plac
 
 | ID | Requirement | How it is measured |
 |--------|------------------------------------------|----------------------------------------|
-| NFR-10 | Users shall reach Places only through the Gateway, because Places trusts the identity the Gateway forwards. | A request sent to Places from outside the platform's network, bypassing the Gateway, gets no answer. |
+| NFR-10 | Places shall validate RS256 Bearer JWTs directly so bypassing the Gateway cannot forge a user's identity, shall reject `X-Service-Name` and `/bookings/*` on the public listener, and shall restrict the internal listener to the private network (locally/integrated) or Caddy's IP allowlist (in production). | Public-listener requests without a valid JWT answer `401`, `/bookings/*` answers `404`, and non-allowlisted callers to the production internal host answer `403`. |
 
 #### Constraints {.unnumbered .unlisted}
 
@@ -438,7 +438,7 @@ The following are out of scope. Where another group or a later delivery covers a
 | Cancelling bills, refunds and cancellation fees | Billing (G3) cancels an unpaid bill when *Booking cancelled* arrives. For delivery 1 it refunds no paid bill and charges no fee, whoever cancelled the Booking. |
 | Paying the Venue Manager a Booking's amount | Billing (G3) collects the amount but pays no one out in delivery 1, and keeps `venueManagerId` on each bill. |
 | Deciding who may rate a Venue, and computing Ratings | Reviews (G1), which reads none of Places' messages. Places reads each Venue's Rating from it (FR-33). |
-| Authenticating users | The Gateway (G4) checks the token and forwards the user id (FR-35). |
+| Authenticating users | Users (G4) issues RS256 JWTs; the Gateway validates them at the edge and forwards `Authorization: Bearer <jwt>`, and Places verifies the token against Users' JWKS (FR-35). |
 | Acting on *Event scheduled* or *Event ended* | Places ignores them (FR-27). |
 | *Venue updated*, a message telling other groups that a Venue's details changed | Not in delivery 1: Events reads a Venue with `GET /venues/{venueId}` when it needs it. A candidate for a later delivery. |
-| Deploying and operating Places (DevOps operations) | Later deliveries. In this report, "system operations" means the commands and queries Places handles. |
+| Deploying and operating Places (DevOps operations) | Covered in Delivery 2 (Integration, Resilience patterns and Observability patterns). In this report, "system operations" still means the fifteen domain commands and queries Places handles. |
