@@ -19,11 +19,11 @@ Decisions recorded as ADRs:
   - Places is `g5-places`, built from `8ce9ce1`, with its own `g5-db`, broker user `g5-places`, and `JWT_ISSUER=http://localhost:8080`. It sets no `REVIEWS_URL`.
   - The Gateway calls `g5-places:3000`. G2 and G3 call `g5-places:3001`.
   - No organisation-level shared deployment repository exists.
-- **group4 PR #54** makes `g5-places` the only reader of the topic exchange `system.logs`, to which every group publishes warnings and errors. The PR, the commit and G4's `dcn_architecture/local-broker/README.md` give no reason for choosing G5, and we never agreed to it. Our report's term "Log topic" (G2's `events`) may be the source.
+- **group4 PR #54** makes `g5-places` the only reader of the topic exchange `system.logs`, to which every group publishes warnings and errors. The PR, the commit and G4's [dcn_architecture/local-broker/README.md](https://github.com/FEUP-DevOps-26-27/group4/blob/main/dcn_architecture/local-broker/README.md) give no reason for choosing G5, and we never agreed to it. Our report's term "Log topic" (G2's `events`) may be the source.
 - **G2's production client** (`places-client.ts`) calls `GET /venues`, `GET /venues/{id}`, `POST /bookings`, `GET /bookings` and `DELETE /bookings/{id}` on `PLACES_API_URL`. Those routes are on our internal listener.
   - G2 issue #68 waits on a Places URL. G2 issue #39 is their end-to-end scenario, whose step 2 books through Places.
-  - G2's own demo (`scripts/demo.sh`, PR #78) runs on G4's integrated Compose. A comment there keeps our internal listener unpublished, because "that listener trusts X-Service-Name".
-  - G2's blocker B12 (`docs/integration/blockers.md`) says Places declares `events` and unprefixed `places.*` names, so G2 runs Places as `dcn_admin` at `846031b`. Since #115, Places uses `g5.` names and checks `events` passively, so B12 is out of date.
+  - G2's own demo ([scripts/demo.sh](https://github.com/FEUP-DevOps-26-27/Group-2/blob/main/scripts/demo.sh), PR #78) runs on G4's integrated Compose. A comment there keeps our internal listener unpublished, because "that listener trusts X-Service-Name".
+  - G2's blocker B12 ([docs/integration/blockers.md](https://github.com/FEUP-DevOps-26-27/Group-2/blob/main/docs/integration/blockers.md)) says Places declares `events` and unprefixed `places.*` names, so G2 runs Places as `dcn_admin` at `846031b`. Since #115, Places uses `g5.` names and checks `events` passively, so B12 is out of date.
 - **G3 Billing** consumes `g3.billing.BookingConfirmed`, taking `{bookingId, eventId, promoterId, lastDay, amount, replacesBookingId?}`, and `g3.billing.BookingCancelled`, taking `{bookingId}`. Both match our outbox. G3 Ticketing calls `GET {PLACES_URL}/venues/{placeId}` with `X-Service-Name: tickets`, our internal listener.
 - **G1** neither calls Places nor consumes from `places`.
 - **Membership (`git log`):** Sergio Miguel Cardoso Almeida has 0 commits, and Al Mahmud Sarker has 1. I8 needs every member to have commits.
@@ -49,7 +49,7 @@ Decisions recorded as ADRs:
    - `docs/demo-runbook.md` keeps only what code cannot hold: the pre-demo checklist, timings, speakers and the Q&A ownership map. It points to `demo.sh plan` for the steps.
    - The steps, in order: `scenario`, `ops`, `openapi`, `security`, `event`, `r1`, `r2`, `traffic`, `o2`, `ci`, plus the architecture walkthrough (`diagram`, `data`, `communication`, `tokens`) and `integrated` for G3.
 5. **A scheduled workflow, `demo-smoke.yml`, rehearses production daily.** It runs `demo.sh rehearse` against production every day until 2026-12-21, so a peer deployment that breaks the scenario shows up before the demo. The demo accounts' passwords are GitHub secrets.
-6. **G3 uses G4's `compose.integration.yaml` as the one shared configuration.** We write no second combined Compose. We open a PR to group4 `integration/g5.yaml` that bumps the pinned commit to our Delivery 2 tag and sets `REVIEWS_URL`.
+6. **G3 uses G4's `compose.integration.yaml` as the one shared configuration.** We write no second combined Compose. We open a PR to group4 [integration/g5.yaml](https://github.com/FEUP-DevOps-26-27/group4/blob/main/integration/g5.yaml) that bumps the pinned commit to our Delivery 2 tag and sets `REVIEWS_URL`.
 7. **End-to-end scenario (G1).** The Venue Manager cancels the Booking, which matches G2's `scripts/demo.sh cancel-booking`. Every call goes through G4's AWS Gateway with tokens from G4's Users service. Step 1 is G4, steps 2 and 6 are Places, steps 3 and 4 are G2 (step 4 calling Places), and step 5 is G3. The ticket that writes the script checks G2's and G3's routes and status codes against their OpenAPI files.
    1. The Venue Manager and the Promoter log in with `POST /users/login`. Their tokens carry `venue-manager` and `promoter`.
    2. The Venue Manager submits a Venue with `POST /venues`, on Places' public listener.
@@ -82,7 +82,7 @@ Decisions recorded as ADRs:
     - the three stacks and which rubric item each shows;
     - the production topology with its two hosts and the allowlist.
 14. **Messages, drafted in `docs/groups/drafts/`.**
-    - `g5-to-g4.md`: the `system.logs` decline, the `integration/g5.yaml` PR, their README's wrong link to our OpenAPI, and `g5Url` to follow.
+    - `g5-to-g4.md`: the `system.logs` decline, the [integration/g5.yaml](https://github.com/FEUP-DevOps-26-27/group4/blob/main/integration/g5.yaml) PR, their README's wrong link to our OpenAPI, and `g5Url` to follow.
     - `g5-to-g2.md`: the two hosts for #68, whether `51.21.190.127` is an Elastic IP, B12 fixed, and the scenario.
     - `g5-to-g3.md`: the internal host for Ticketing, whether `13.53.98.231` is an Elastic IP, and Billing's fields matching.
     - Nothing to G1.
@@ -117,5 +117,5 @@ All `ready-for-agent` except the AWS account (decision 15), all assigned to Alef
 - **`scripts/demo.sh` and `docs/demo-runbook.md`** (decisions 4 and 7).
 - **`demo-smoke.yml`** (decision 5).
 - **Moodle files in `report.yml`** (decision 12).
-- **PR to group4 `integration/g5.yaml`** (decision 6). It goes in after the `delivery-2` tag exists, or pins `main` and bumps later.
+- **PR to group4 [integration/g5.yaml](https://github.com/FEUP-DevOps-26-27/group4/blob/main/integration/g5.yaml)** (decision 6). It goes in after the `delivery-2` tag exists, or pins `main` and bumps later.
 - **Report:** the edits listed under "For the report", plus a last ticket that runs the consistency check over the whole report.
