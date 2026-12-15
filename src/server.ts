@@ -10,7 +10,7 @@ import { loadConfig, type Config } from './config.js';
 import { migrate } from './db/migrate.js';
 import { createPool } from './db/pool.js';
 import { healthRoutes } from './health.js';
-import { logger } from './logger.js';
+import { configureLogger, logger } from './logger.js';
 import { startEventCancelledConsumer, type EventCancelledConsumer } from './messaging/event-cancelled-consumer.js';
 import { createOutboxRelay, type OutboxRelay } from './messaging/outbox-relay.js';
 import {
@@ -21,7 +21,7 @@ import {
 import { setOutboxPending, setRabbitmqConnected } from './metrics.js';
 import { shutdownTracing } from './tracing.js';
 import { venueRoutes } from './venues/routes.js';
-import { startRatingsRefreshWorker } from './workers/refresh-ratings.js';
+import { createPinoRatingsLogger, startRatingsRefreshWorker } from './workers/refresh-ratings.js';
 
 export interface ShutdownWorker {
   /** Stops accepting new work and waits for work already being handled to finish. */
@@ -47,20 +47,29 @@ function close(server: Server): Promise<void> {
   return new Promise((resolve, reject) => server.close((error) => (error ? reject(error) : resolve())));
 }
 
+function forceClose(server: Server): Promise<void> {
+  const closing = close(server);
+  server.closeAllConnections();
+  return closing;
+}
+
 async function drainServer(server: Server): Promise<void> {
   const closing = close(server);
   let timeout: NodeJS.Timeout | undefined;
-  const drained = await Promise.race([
-    closing.then(() => true),
-    new Promise<false>((resolve) => {
-      timeout = setTimeout(() => resolve(false), HTTP_DRAIN_TIMEOUT_MS);
-      timeout.unref();
-    }),
-  ]);
-  if (timeout) clearTimeout(timeout);
-  if (!drained) {
-    server.closeAllConnections();
-    await closing;
+  try {
+    const drained = await Promise.race([
+      closing.then(() => true),
+      new Promise<false>((resolve) => {
+        timeout = setTimeout(() => resolve(false), HTTP_DRAIN_TIMEOUT_MS);
+        timeout.unref();
+      }),
+    ]);
+    if (!drained) {
+      server.closeAllConnections();
+      await closing;
+    }
+  } finally {
+    if (timeout) clearTimeout(timeout);
   }
 }
 
@@ -70,8 +79,8 @@ const defaultRoutes = (pool: pg.Pool): Routes => ({
 });
 
 /**
- * Creates the pool, runs the startup migrations, then opens the public and internal listeners
- * and starts the cached Rating refresh worker.
+ * Creates the pool, runs the startup migrations, starts background workers and RabbitMQ (when configured),
+ * then opens the public and internal listeners.
  * `routes` builds the Tracks B–E routers from the pool; by default Tracks B and C are mounted.
  */
 export async function start(
@@ -88,24 +97,10 @@ export async function start(
   let outboxRelay: OutboxRelay | undefined;
   try {
     await migrate(pool);
-    let draining = false;
-    const appRoutes = routes(pool);
-    const operational = Router()
-      .use(healthRoutes(pool, {
-        isDraining: () => draining,
-        rabbitmqConnected: hooks.rabbitmqConnected ?? (() => rabbitmq?.isConnected() ?? false),
-      }))
-      .use(appRoutes.operational ?? Router());
-    const apps = createApps({
-      jwt: config.jwt,
-      ...appRoutes,
-      operational,
-    });
-    publicServer = await listen(apps.public, config.publicPort);
-    internalServer = await listen(apps.internal, config.internalPort);
     ratingsWorker = startRatingsRefreshWorker(pool, {
       reviewsUrl: config.reviewsUrl,
       intervalMs: config.ratingsRefreshIntervalMs,
+      logger: createPinoRatingsLogger(logger),
     });
     if (config.rabbitmqUrl !== undefined) {
       const messagingLogger = createPinoMessagingLogger(logger);
@@ -126,6 +121,21 @@ export async function start(
       });
       outboxRelay.start();
     }
+    let draining = false;
+    const appRoutes = routes(pool);
+    const operational = Router()
+      .use(healthRoutes(pool, {
+        isDraining: () => draining,
+        rabbitmqConnected: hooks.rabbitmqConnected ?? (() => rabbitmq?.isConnected() ?? false),
+      }))
+      .use(appRoutes.operational ?? Router());
+    const apps = createApps({
+      jwt: config.jwt,
+      ...appRoutes,
+      operational,
+    });
+    publicServer = await listen(apps.public, config.publicPort);
+    internalServer = await listen(apps.internal, config.internalPort);
     const pub = publicServer;
     const internal = internalServer;
     const worker = ratingsWorker;
@@ -144,9 +154,23 @@ export async function start(
         if (stopping) return stopping;
         draining = true;
         stopping = (async () => {
-          await Promise.all([drainServer(pub), drainServer(internal)]);
+          let drainError: unknown;
           try {
-            await Promise.allSettled([worker, ...(hooks.workers ?? [])].map((w) => w.stop()));
+            const drainResults = await Promise.allSettled([drainServer(pub), drainServer(internal)]);
+            for (const result of drainResults) {
+              if (result.status === 'rejected') {
+                drainError ??= result.reason;
+                logger.warn({ err: result.reason }, 'Error draining HTTP listener');
+              }
+            }
+            const workerResults = await Promise.allSettled(
+              [worker, ...(hooks.workers ?? [])].map((w) => Promise.resolve().then(() => w.stop())),
+            );
+            for (const result of workerResults) {
+              if (result.status === 'rejected') {
+                logger.warn({ err: result.reason }, 'Error stopping background worker');
+              }
+            }
             await eventCancelledConsumer?.stop().catch((err) =>
               logger.warn({ err }, 'Error stopping EventCancelled consumer'),
             );
@@ -159,16 +183,19 @@ export async function start(
           } finally {
             await pool.end();
           }
+          if (drainError !== undefined) {
+            throw drainError;
+          }
         })();
         return stopping;
       },
     };
   } catch (error) {
-    await ratingsWorker?.stop().catch(() => {});
     await Promise.all([
-      publicServer ? close(publicServer).catch(() => {}) : Promise.resolve(),
-      internalServer ? close(internalServer).catch(() => {}) : Promise.resolve(),
+      publicServer ? forceClose(publicServer).catch(() => {}) : Promise.resolve(),
+      internalServer ? forceClose(internalServer).catch(() => {}) : Promise.resolve(),
     ]);
+    await ratingsWorker?.stop().catch(() => {});
     await eventCancelledConsumer?.stop().catch(() => {});
     await outboxRelay?.stop().catch(() => {});
     await rabbitmq?.close().catch(() => {});
@@ -201,16 +228,39 @@ export function createShutdownHandler(
   };
 }
 
-if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
+export interface RunServerOptions {
+  env?: NodeJS.ProcessEnv;
+  startServer?: typeof start;
+  exit?: (code: number) => void;
+  signals?: Pick<NodeJS.Process, 'on'>;
+}
+
+/** Loads validated config, enables Loki logging when configured, starts Places, and flushes logs on fatal startup errors. */
+export async function runServer(options: RunServerOptions = {}): Promise<void> {
+  const {
+    env = process.env,
+    startServer = start,
+    exit = (code) => process.exit(code),
+    signals = process,
+  } = options;
   try {
-    const running = await start(loadConfig());
+    const config = loadConfig(env);
+    if (config.lokiUrl !== undefined) {
+      configureLogger(config.lokiUrl);
+    }
+    const running = await startServer(config);
     const { public: pub, internal } = running;
     logger.info({ publicAddress: pub.address(), internalAddress: internal.address() }, 'Places listeners started');
-    const shutdown = createShutdownHandler(() => running.stop());
-    process.once('SIGTERM', () => void shutdown('SIGTERM'));
-    process.once('SIGINT', () => void shutdown('SIGINT'));
+    const shutdown = createShutdownHandler(() => running.stop(), exit);
+    signals.on('SIGTERM', () => void shutdown('SIGTERM'));
+    signals.on('SIGINT', () => void shutdown('SIGINT'));
   } catch (error) {
     logger.fatal({ err: error }, 'Places failed to start');
-    process.exit(1);
+    logger.close();
+    exit(1);
   }
+}
+
+if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
+  await runServer();
 }

@@ -4,6 +4,10 @@ on:
   push:
   pull_request:
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 permissions:
   contents: read
 
@@ -19,25 +23,11 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npx tsc --noEmit
-      - run: npx --yes @redocly/cli lint openapi.yaml
+      - run: npm run lint:openapi
 
   test:
     name: Tests & Coverage (Postgres 17)
     runs-on: ubuntu-24.04
-    services:
-      postgres:
-        image: postgres:17
-        env:
-          POSTGRES_USER: places
-          POSTGRES_PASSWORD: places
-          POSTGRES_DB: places
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U places -d places"
-          --health-interval 10s
-          --health-timeout 5s
-          --health-retries 5
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -46,8 +36,6 @@ jobs:
           cache: npm
       - run: npm ci
       - name: Run unit and integration tests with >= 50% coverage gate
-        env:
-          DATABASE_URL: postgres://places:places@localhost:5432/places
         run: npx vitest run --coverage
 
   docker:

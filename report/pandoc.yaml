@@ -9,6 +9,7 @@ input-files:
   - ${.}/3-services.md
   - ${.}/4a-service-apis-rest.md
   - ${.}/4b-service-apis-messaging.md
+  - ${.}/4c-integration.md
   - ${.}/6-resilience.md
   - ${.}/7-observability.md
   - ${.}/8-security.md
@@ -31,7 +32,7 @@ metadata:
     - Al Mahmud Sarker
     - Sergio Miguel Cardoso Almeida
     - Afonso da Cruz Pimenta
-  date: "DevOps and Cloud Computing — DCN Delivery 1 — 18 November 2026"
+  date: "DevOps and Cloud Computing — DCN Delivery 2 — 21 December 2026"
   link-citations: true
 variables:
   classoption: titlepage

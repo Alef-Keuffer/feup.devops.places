@@ -33,7 +33,8 @@ describe('E.3 container, Compose, observability, and secrets configuration', () 
     const nginx = fromRepo('nginx/nginx.conf');
     expect(nginx).toMatch(/upstream places_public\s*\{[\s\S]*places-1:3000 max_fails=1 fail_timeout=5s;[\s\S]*places-2:3000 max_fails=1 fail_timeout=5s;/);
     expect(nginx).toMatch(/upstream places_internal\s*\{[\s\S]*places-1:3001 max_fails=1 fail_timeout=5s;[\s\S]*places-2:3001 max_fails=1 fail_timeout=5s;/);
-    expect(nginx).toContain('proxy_next_upstream error timeout http_502 http_503 http_504');
+    expect(nginx).toContain('proxy_next_upstream error timeout http_502 http_503 http_504;');
+    expect(nginx).not.toContain('non_idempotent');
     expect(nginx).toMatch(/listen 8080;[\s\S]*proxy_pass http:\/\/places_public;/);
     expect(nginx).toMatch(/listen 8081;[\s\S]*proxy_pass http:\/\/places_internal;/);
   });
@@ -47,6 +48,8 @@ describe('E.3 container, Compose, observability, and secrets configuration', () 
     for (const service of ['postgres:', 'rabbitmq:', 'places-1:', 'places-2:', 'nginx:', 'prometheus:', 'loki:', 'tempo:', 'grafana:']) {
       expect(compose).toContain(service);
     }
+    expect(compose).toContain('image: places:local');
+    expect(compose).toContain('stop_grace_period: 15s');
     expect(compose).toContain('image: postgres:17-alpine');
     expect(compose).toContain('image: rabbitmq:4-management-alpine');
     expect(compose).toContain('restart: on-failure');
@@ -89,16 +92,34 @@ describe('E.3 container, Compose, observability, and secrets configuration', () 
       panels: Array<{ title: string; type: string; targets?: Array<{ expr?: string }> }>;
     };
     const exprs = dashboard.panels.flatMap((panel) => (panel.targets ?? []).map((t) => t.expr ?? ''));
-    expect(exprs.some((expr) => expr.includes('http_requests_total'))).toBe(true);
-    expect(exprs.some((expr) => expr.includes('http_request_errors_total'))).toBe(true);
-    expect(exprs.some((expr) => expr.includes('histogram_quantile(0.95') && expr.includes('http_request_duration_seconds_bucket'))).toBe(true);
+    const routeFilter = 'route!~"/health/.*|/metrics"';
+    expect(exprs.some((expr) => expr.includes('http_requests_total') && expr.includes(routeFilter))).toBe(true);
+    expect(exprs.some((expr) => expr.includes('http_request_errors_total') && expr.includes(routeFilter))).toBe(true);
+    expect(
+      exprs.some(
+        (expr) =>
+          expr.includes('histogram_quantile(0.95') &&
+          expr.includes('http_request_duration_seconds_bucket') &&
+          expr.includes(routeFilter),
+      ),
+    ).toBe(true);
     expect(exprs.some((expr) => expr.includes('places_outbox_pending'))).toBe(true);
+    expect(
+      dashboard.panels.some(
+        (panel) =>
+          panel.title === 'Replicas Up' &&
+          panel.type === 'stat' &&
+          (panel.targets ?? []).some((t) => t.expr === 'up{job="places"}'),
+      ),
+    ).toBe(true);
     expect(dashboard.panels.some((panel) => panel.type === 'logs' && (panel.targets ?? []).some((t) => (t.expr ?? '').includes('{application="places"}')))).toBe(true);
   });
 
   it('keeps .env ignored and provides a valid .env.example pointing at Group 4 live JWKS/issuer', () => {
-    const gitignore = fromRepo('.gitignore');
-    expect(gitignore.split(/\r?\n/)).toContain('.env');
+    const gitignoreLines = fromRepo('.gitignore').split(/\r?\n/);
+    expect(gitignoreLines).toContain('.env');
+    expect(gitignoreLines).toContain('.env.*');
+    expect(gitignoreLines).toContain('!.env.example');
 
     const env = parseDotEnv(fromRepo('.env.example'));
     expect(env.POSTGRES_USER).toBeTruthy();
@@ -106,6 +127,7 @@ describe('E.3 container, Compose, observability, and secrets configuration', () 
     expect(env.POSTGRES_DB).toBeTruthy();
     expect(env.RABBITMQ_USER).toBeTruthy();
     expect(env.RABBITMQ_PASSWORD).toBeTruthy();
+    expect(env.GRAFANA_PORT).toBe('3000');
     expect(env.JWT_PUBLIC_KEY_PEM).toBe('');
 
     const config = loadConfig(env);

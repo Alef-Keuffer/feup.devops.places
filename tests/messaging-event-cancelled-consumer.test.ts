@@ -32,6 +32,10 @@ class FakeConsumerChannel extends EventEmitter {
     return { exchange };
   }
 
+  async checkExchange() {
+    return {};
+  }
+
   async assertQueue(queue?: string) {
     return { queue: queue ?? '', messageCount: 0, consumerCount: 0 };
   }
@@ -310,7 +314,7 @@ describe('processEventCancelledDelivery', () => {
 });
 
 describe('startEventCancelledConsumer', () => {
-  it('sets prefetch(10), consumes places.event-cancelled with manual ack, and cancels on stop()', async () => {
+  it('sets prefetch(10), consumes g5.event-cancelled with manual ack, and cancels on stop()', async () => {
     const conn = new FakeConnection();
     const { logger } = createMemoryLogger();
     const manager = new RabbitMQManager({
