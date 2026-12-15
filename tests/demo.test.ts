@@ -123,6 +123,53 @@ describe('demo.sh <step>', () => {
   });
 });
 
+/** A fake local stack that answers the requests of the `traffic` step; `publicVenues` is its public `/venues` status. */
+async function fakeTrafficStack(publicVenues = 401): Promise<Record<string, string>> {
+  const listen = async (handler: http.RequestListener): Promise<string> => {
+    const server = http.createServer(handler);
+    servers.push(server);
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+    return `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  };
+  const internal = await listen((req, res) => {
+    const service = req.headers['x-service-name'];
+    const path = (req.url ?? '').split('?')[0];
+    const status =
+      path === '/health/live' || (path === '/venues' && service === 'events') ? 200 : path === '/bookings' && service === 'tickets' ? 403 : 404;
+    res.writeHead(status, { 'content-type': 'application/json' });
+    res.end(path === '/health/live' ? '{"status":"ok"}' : '{}');
+  });
+  const pub = await listen((req, res) => {
+    res.writeHead(req.url === '/venues' ? publicVenues : 404);
+    res.end('{}');
+  });
+  return { DEMO_LOCAL_INTERNAL_URL: internal, DEMO_LOCAL_PUBLIC_URL: pub };
+}
+
+describe('demo.sh traffic', () => {
+  it('sends successful and failing requests and points at the Grafana panels', async () => {
+    const { code, stdout } = await demo(['traffic'], await fakeTrafficStack());
+    expect(stdout).toContain('/d/places-overview');
+    expect(stdout).toContain('PASS traffic');
+    expect(code).toBe(0);
+  });
+
+  it('fails loudly when a request does not answer the status it should', async () => {
+    const { code, stderr } = await demo(['traffic'], await fakeTrafficStack(200));
+    expect(code).not.toBe(0);
+    expect(stderr).toMatch(/GET .*\/venues answered 200, expected 401/);
+  });
+});
+
+describe('demo.sh r1 and r2', () => {
+  it.each(['r1', 'r2'])('%s stops nothing when this repository\'s Compose stack is not reachable', async (step) => {
+    const stack = await fakeStack(200, '{"status":"ok"}');
+    const { code, stderr } = await demo([step], { ...stack, DOCKER_HOST: 'unix:///nonexistent/docker.sock' });
+    expect(code).not.toBe(0);
+    expect(stderr).toContain('cannot list the local Compose stack');
+  });
+});
+
 describe('demo.sh rehearse', () => {
   it('runs only the steps marked safe to repeat', async () => {
     const stack = await fakeStack(200, '{"status":"ok"}');
