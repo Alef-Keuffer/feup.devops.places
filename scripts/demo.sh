@@ -30,7 +30,7 @@
 # The local resilience and observability steps (r1, r2, traffic, o2) also use Docker Compose on this
 # repository's docker-compose.yml, jq, DEMO_LOCAL_LOKI_URL (default http://localhost:3100) and
 # DEMO_LOCAL_GRAFANA_URL (default http://localhost:3000).
-# The ci step needs gh (logged in) and gitleaks; the compose step runs docker compose in this checkout.
+# The ci step needs gh (logged in), jq and gitleaks; the compose step runs docker compose in this checkout.
 # Works with macOS's bash 3.2: no associative arrays, no mapfile.
 set -euo pipefail
 
@@ -66,7 +66,7 @@ r1              local       R1        no    stop RabbitMQ: a Booking still answe
 r2              local       R2        no    kill, then stop, places-1 under load: every request answers 200
 traffic         local       O1        no    send 2xx, 401, 403 and 404 requests for the Grafana panels
 o2              local       O2        no    book with an X-Correlation-Id, find its log lines in Loki
-ci              local       I7,I4,I8  yes   latest and failed CI runs, gitleaks over all history, issues, merged PRs
+ci              local       I7,I4,I8  yes   green CI run of the latest main commit, verified failed-gate run, gitleaks over all history, issues, merged PRs
 diagram         local       A1        no    Figure 3: Nginx, both Places replicas and PostgreSQL (peers in integrated)
 data            local       A3        no    the call refreshRatings makes to G1, GET /api/v1/ratings/venues, then that Rating in Places
 communication   local       A4        no    POST /bookings as G2 answers 201, then BookingConfirmed arrives on exchange places
@@ -737,20 +737,37 @@ step_event() {
   expect GET "$LOCAL_INTERNAL_URL/bookings?eventId=$EVENT_ID" 200 '[]' -H 'x-service-name: events'
 }
 
+# I7: the one earlier CI run verified to have failed the gate on a failing test, not on lint, the secret scan
+# or the runner (report Sec. "Continuous integration (I7)"). Its test job failed on an assertion.
+CI_GATE_FAILURE_RUN=49141166944
+
 step_ci() {
-  local run issues prs
-  # I7: the latest run on main is green.
-  run=$(gh run list --workflow ci.yml --branch main --limit 1 --json databaseId,conclusion \
-    --jq '.[0] | select(.conclusion == "success") | .databaseId') || die "gh could not list the CI runs"
-  [ -n "$run" ] || die "the latest CI run on main is not green"
-  gh run view "$run" || die "gh could not open run $run"
-  # ci.yml is the gate: a failed run is a failing test, coverage below 50%, lint or the secret scan.
-  run=$(gh run list --workflow ci.yml --status failure --limit 1 --json databaseId --jq '.[0].databaseId // empty') ||
+  local sha runs run state gate issues prs
+  cd "$ROOT"
+  # I7: the CI run for main's latest commit is green. An older green run on main does not count.
+  sha=$(gh api 'repos/{owner}/{repo}/commits/main' --jq .sha) || die "gh could not read main's latest commit"
+  runs=$(gh run list --workflow ci.yml --branch main --commit "$sha" --json databaseId,status,conclusion) ||
     die "gh could not list the CI runs"
-  [ -n "$run" ] || die "no failed CI run"
+  run=$(jq -r '.[0].databaseId // empty' <<<"$runs")
+  [ -n "$run" ] || die "no CI run for main's latest commit $sha"
+  state=$(jq -r '.[0] | "\(.status) \(.conclusion)"' <<<"$runs")
+  [ "$state" = 'completed success' ] || die "CI run $run for main's latest commit $sha is not green: $state"
+  echo "  green: CI run $run for main's latest commit $sha"
   gh run view "$run" || die "gh could not open run $run"
+  # I7: the failed-gate run qualifies only if its test step failed and its log shows a failing test or
+  # coverage below 50%. Newer failed runs are not searched: they may have failed on lint or the runner.
+  # gh prints the log's colour codes with a literal ^[; grep reads it all, so pipefail sees no SIGPIPE.
+  gate=$(gh run view "$CI_GATE_FAILURE_RUN" --json conclusion,jobs) ||
+    die "the failed-gate run $CI_GATE_FAILURE_RUN is missing (see report Sec. Continuous integration)"
+  jq -e '.conclusion == "failure" and any(.jobs[].steps[]; (.name | test("coverage gate")) and .conclusion == "failure")' \
+    <<<"$gate" >/dev/null || die "the failed-gate run $CI_GATE_FAILURE_RUN does not qualify: its test step did not fail"
+  gh run view "$CI_GATE_FAILURE_RUN" --log-failed | sed 's/\^\[\[[0-9;]*m//g' |
+    grep -E 'Tests +[0-9]+ failed|Coverage for .* does not meet .* threshold' >/dev/null ||
+    die "the failed-gate run $CI_GATE_FAILURE_RUN does not qualify: its log shows no failing test or coverage below 50%"
+  echo "  failed gate: CI run $CI_GATE_FAILURE_RUN, a failing test in Tests & Coverage"
+  gh run view "$CI_GATE_FAILURE_RUN" || die "gh could not open run $CI_GATE_FAILURE_RUN"
   command -v gitleaks >/dev/null || die "gitleaks is not installed"
-  (cd "$ROOT" && gitleaks git --no-banner --redact) || die "the secret scan found a secret in the git history"
+  gitleaks git --no-banner --redact || die "the secret scan found a secret in the git history"
   issues=$(gh issue list --state all --limit 10) || die "gh could not list the issues"
   [ -n "$issues" ] || die "no issues"
   echo "$issues"
