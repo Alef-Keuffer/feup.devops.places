@@ -10,23 +10,23 @@ These operations are REST calls, not messages, because each caller needs the ans
 
 ### Endpoints
 
-Table \ref{tab:endpoints} maps each operation to its endpoint. *Any user* means any authenticated user with a valid Bearer token. Where the last column says yes, the caller must hold the `venue-manager` role and be the Venue's Venue Manager.
+Table \ref{tab:endpoints} maps each operation to its endpoint. *Any user* means any authenticated user with a valid Bearer token. *Venue Manager* means the caller holds the `venue-manager` role and submitted that Venue.
 
-| Endpoint | Operation | Success | Who may call it | Venue Manager only |
-|-----------------------------------------------|---------------------|--------|---------------|---------|
-| `GET /venues` | `searchVenues` | 200 | Any user, Events | No |
-| `POST /venues` | `submitVenue` | 201 | `venue-manager` | No |
-| `GET /venues/{venueId}` | `getVenue` | 200 | Any user, Events, Tickets | No |
-| `PATCH /venues/{venueId}` | `updateVenue` | 204 | Any user | Yes |
-| `DELETE /venues/{venueId}` | `deleteVenue` | 204 | Any user | Yes |
-| `POST /venues/{venueId}/unlist` | `unlistVenue` | 204 | Any user | Yes |
-| `POST /venues/{venueId}/relist` | `relistVenue` | 204 | Any user | Yes |
-| `GET /venues/{venueId}/availability` | `checkAvailability` | 200 | Any user | No |
-| `GET /venues/{venueId}/bookings` | `listVenueBookings` | 200 | Any user | Yes |
-| `POST /bookings` | `requestBooking` | 201 | Events | No |
-| `GET /bookings?eventId={eventId}` | `findEventBooking` | 200 | Events | No |
-| `DELETE /bookings/{bookingId}` | `cancelBooking` | 204 | Events | No |
-| `DELETE /venues/{venueId}/bookings/{bookingId}` | `cancelVenueBooking` | 204 | Any user | Yes |
+| Endpoint | Operation | Success | Who may call it |
+|-----------------------------------------------|-----------------------|--------|----------------------|
+| `GET /venues` | `searchVenues` | 200 | Any user, Events |
+| `POST /venues` | `submitVenue` | 201 | `venue-manager` |
+| `GET /venues/{venueId}` | `getVenue` | 200 | Any user, Events, Tickets |
+| `PATCH /venues/{venueId}` | `updateVenue` | 204 | Venue Manager |
+| `DELETE /venues/{venueId}` | `deleteVenue` | 204 | Venue Manager |
+| `POST /venues/{venueId}/unlist` | `unlistVenue` | 204 | Venue Manager |
+| `POST /venues/{venueId}/relist` | `relistVenue` | 204 | Venue Manager |
+| `GET /venues/{venueId}/availability` | `checkAvailability` | 200 | Any user |
+| `GET /venues/{venueId}/bookings` | `listVenueBookings` | 200 | Venue Manager |
+| `POST /bookings` | `requestBooking` | 201 | Events |
+| `GET /bookings?eventId={eventId}` | `findEventBooking` | 200 | Events |
+| `DELETE /bookings/{bookingId}` | `cancelBooking` | 204 | Events |
+| `DELETE /venues/{venueId}/bookings/{bookingId}` | `cancelVenueBooking` | 204 | Venue Manager |
 
 : The REST endpoints of Places. \label{tab:endpoints}
 

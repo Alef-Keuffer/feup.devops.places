@@ -342,6 +342,8 @@ Each requirement is a "shall" statement for which a tester can devise a test [@w
 | FR-23 | Places shall offer no way to change a Booking's days. |
 | FR-24 | When it creates a Booking, Places shall publish *Booking confirmed* with the Booking, the Event, the Promoter, the Venue, the Venue Manager, the days and the amount. |
 
+\Needspace{23\baselineskip}
+
 #### Cancellation {.unnumbered .unlisted}
 
 | ID | Requirement |
@@ -397,23 +399,25 @@ Each non-functional requirement comes with the measure that decides whether Plac
 | NFR-6 | Every message Places sends shall carry the Booking id, so that consumers can drop a message they receive twice. | Inspection of the message schemas. |
 | NFR-7 | Search, availability checks and getting a Venue shall keep working, and keep to NFR-1, while Reviews or Events is unavailable. | The NFR-1 load test is rerun with Reviews and Events stopped. |
 
+\Needspace{14\baselineskip}
+
 #### Interoperability {.unnumbered .unlisted}
 
 | ID | Requirement | How it is measured |
-|--------|------------------------------------------|----------------------------------------|
+|---------|-----------------------------------------------------------|--------------------------------|
 | NFR-8 | Places' REST API shall be described in one OpenAPI document, a single document that conforms to the OpenAPI Specification [@openapi]^["The OpenAPI Specification (OAS) defines a standard, programming language-agnostic interface description for HTTP APIs, which allows both humans and computers to discover and understand the capabilities of a service without requiring access to source code, additional documentation, or inspection of network traffic."; "An OpenAPI Document is a single JSON or YAML document that conforms to the OpenAPI Specification."]. It shall lint without errors. | `npx @redocly/cli lint openapi.yaml` exits with status 0. |
 | NFR-9 | Places' API and messages shall use UUIDs for ids, ISO 8601 for dates and times, the Europe/Lisbon time zone for whole days, and EUR for amounts. Errors shall be problem details, which use the `application/problem+json` media type [@rfc9457]^["This specification's aim is to define common error formats for applications that need one so that they aren't required to define their own"; "The canonical model for problem details is a JSON [JSON] object. When serialized in a JSON document, that format is identified with the “application/problem+json” media type."]. | Inspection of the OpenAPI document and message schemas, and a test of each error response. |
 
 #### Security {.unnumbered .unlisted}
 
 | ID | Requirement | How it is measured |
-|--------|------------------------------------------|----------------------------------------|
+|---------|-----------------------------------------------------------|--------------------------------|
 | NFR-10 | Places shall validate RS256 Bearer JWTs directly so bypassing the Gateway cannot forge a user's identity, shall reject `X-Service-Name` and `/bookings/*` on the public listener, and shall restrict the internal listener to the private network (locally/integrated) or Caddy's IP allowlist (in production). | Public-listener requests without a valid JWT answer `401`, `/bookings/*` answers `404`, and non-allowlisted callers to the production internal host answer `403`. |
 
 #### Constraints {.unnumbered .unlisted}
 
 | ID | Requirement | How it is measured |
-|--------|------------------------------------------|----------------------------------------|
+|---------|-----------------------------------------------------------|--------------------------------|
 | NFR-11 | Places shall keep its data in its own PostgreSQL database, which no other service reads or writes, and shall prevent overlapping Bookings in the database with an exclusion constraint. Exclusion constraints ensure that if any two rows are compared on the specified columns or expressions using the specified operators, at least one of these operator comparisons will return false or null [@postgresql]^["Exclusion constraints ensure that if any two rows are compared on the specified columns or expressions using the specified operators, at least one of these operator comparisons will return false or null."]. Other services reach Places only through its REST API and broker messages. | Inspection of the schema and the deployment: only Places holds the database credentials. |
 | NFR-12 | Places shall be built and deployed as one service that owns the Venue catalogue, the Bookings and the Ratings in one database. | Inspection of the deployment. |
 
