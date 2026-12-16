@@ -377,7 +377,7 @@ Contents:
 ### Q46. The integrated Compose
 **Question:** G3 (integrated deployment) relies on G4's `compose.integration.yaml` pinning your commit. Is your PR to G4 that bumps the pin to the Delivery 2 tag merged? If G4 never merges it, what does the integrated stack run?
 **Answer:** Our PR to G4 is merged: group4 PR #59, "bump Group 5 Places and set REVIEWS_URL", on 15 December. It pins `a06593a`, not a Delivery 2 tag, because that tag doesn't exist yet. Between `a06593a` and today's `main`, nothing in `src/` or `migrations/` changed, so the integrated stack runs exactly the service code we're presenting. The report's phrase "to our Delivery 2 tag" is therefore one step ahead. Once we cut `delivery-2`, we'll open a one-line PR to move the pin, and we'll correct the sentence if G4 doesn't merge in time.
-**Evidence:** `report/4c-integration.md:64`; group4 `integration/g5.yaml` (pin `a06593a`); group4 PR #59 (merged 2026-12-15); `git diff --stat a06593a origin/main -- src migrations` (empty).
+**Evidence:** `report/4c-integration.md:64`; group4 [integration/g5.yaml](https://github.com/FEUP-DevOps-26-27/group4/blob/main/integration/g5.yaml) (pin `a06593a`); group4 PR #59 (merged 2026-12-15); `git diff --stat a06593a origin/main -- src migrations` (empty).
 **Status:** SOLID
 **Fix if conceded:** — (Action: after tagging, open a PR bumping the pin to `delivery-2`.)
 
@@ -444,7 +444,7 @@ Ranked by how likely each is to fail a pass/fail rubric item or cost credibility
 | 17 | Q25 | Nginx resolves upstreams once and fails to start if a replica is down. | `resolver 127.0.0.11` plus `zone` and `resolve` on upstream servers. | nginx.conf |
 | 18 | Q41 | NFR-1, NFR-3 (50 requests) and NFR-4 measures not executed as written. | Raise the concurrency test to 50, or state in the report which measures ran. | Test and report |
 | 19 | Q40 | Failed gate is staged; CI never starts the image. | A CI smoke step running the image against Postgres. | CI |
-| 20 | Q46 | Report says the G4 pin is the Delivery 2 tag; it is `a06593a`, with identical `src/`. | After tagging, a one-line PR to group4 `integration/g5.yaml`. | Peer PR |
+| 20 | Q46 | Report says the G4 pin is the Delivery 2 tag; it is `a06593a`, with identical `src/`. | After tagging, a one-line PR to group4 [integration/g5.yaml](https://github.com/FEUP-DevOps-26-27/group4/blob/main/integration/g5.yaml). | Peer PR |
 | 21 | Q30 | 500 logs carry no message or stack. | Log `{ err }` through Pino's serializer in `problemHandler`. | Code |
 | 22 | Q27 | Leader failover after a silent partition waits for TCP keepalive (about 2 h). | `keepAlive: true` on the pool; scope "immediate" in ADR-0012. | Code and ADR |
 | 23 | Q26 | 10 s drain plus 5 s confirm can exceed `stop_grace_period: 15s`. | Raise it to 25s. | Compose |
