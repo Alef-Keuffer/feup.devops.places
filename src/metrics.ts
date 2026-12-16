@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { trace } from '@opentelemetry/api';
 import { Histogram, Counter, Gauge, Registry } from 'prom-client';
 import type { Request, RequestHandler, Response } from 'express';
 import type { OutboxMessageType } from './bookings/outbox.js';
@@ -123,6 +124,8 @@ export const correlationIdMiddleware: RequestHandler = (req, res, next) => {
   const incoming = req.get('X-Correlation-Id')?.trim();
   const correlationId = incoming && incoming.length > 0 ? incoming : randomUUID();
   res.setHeader('X-Correlation-Id', correlationId);
+  // Tempo cannot search the logs, so the Request trace dashboard finds the trace by this span attribute.
+  trace.getActiveSpan()?.setAttribute('correlation_id', correlationId);
   withRequestLogContext(correlationId, next);
 };
 
