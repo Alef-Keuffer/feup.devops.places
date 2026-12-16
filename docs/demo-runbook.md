@@ -50,7 +50,7 @@ Time spent fixing setup counts against the 20-minute slot (`docs/project-grading
 ### 2. Local stack (`local`) — start T-30 min
 
 - [ ] Start from a fresh clone of this repository with `.env` copied from `.env.example` (never committed) and `REVIEWS_URL=https://reviews-service-fhmv.onrender.com` set.
-- [ ] Run the initial `docker compose up -d --build` (the fresh-clone setup for I5 happens here; the `compose` step only runs `down`/`up` and verifies a Venue persists).
+- [ ] Run the initial `docker compose up -d --build` (the fresh-clone setup for I5 happens here, before the timer; the `compose` step only restarts the stack). Never run `docker compose down -v` on this laptop before the demo: it deletes the named volumes and every Venue prepared below.
 - [ ] Prepare the G1 `Rating` precondition for `data`: submit a Venue locally, post a review for that Venue ID at G1 Reviews, and either wait up to 5 minutes (`RATINGS_REFRESH_INTERVAL_MS=300000`) for `refreshRatings` or restart `places-1` and `places-2` so the cached `Rating` populates immediately.
 - [ ] Note: `r1` and `o2` insert their own demo Venue straight into local PostgreSQL, so no manual seeding is needed for them.
 - [ ] If asked to run `npm test` locally on macOS with Colima, export `DOCKER_HOST="unix://${HOME}/.colima/default/docker.sock"`, `TESTCONTAINERS_DOCKER_SOCKET_OVERRIDE=/var/run/docker.sock`, and `TESTCONTAINERS_RYUK_DISABLED=true`.
@@ -132,7 +132,7 @@ Budget from `docs/project-grading-rubric.md`: **5:00 Scenario** (`00:00–05:00`
 |---|---:|---|---|---|
 | `health` | 0:15 | 05:00–05:15 | Alef Keuffer | Terminal (`local`); quick switch from `prod` to `local` |
 | `ops` | 0:45 | 05:15–06:00 | Daniella De Leon | Terminal (`local`); ready to run any 3 operations the graders pick |
-| `compose` | 0:45 | 06:00–06:45 | Afonso da Cruz Pimenta | Terminal (`local`); mention fresh clone was built pre-demo |
+| `compose` | 0:45 | 06:00–06:45 | Afonso da Cruz Pimenta | Terminal (`local`); mention fresh clone was built pre-demo, then point to the same Venue id in the two `GET` lines, before and after the restart |
 | `openapi` | 0:30 | 06:45–07:15 | Daniella De Leon | Terminal + `openapi.yaml` / Swagger UI tab |
 | `security` | 0:30 | 07:15–07:45 | Alef Keuffer | Terminal (`local`); highlight `401`, `403`, `201` |
 | `event` | 0:30 | 07:45–08:15 | Alef Keuffer | Terminal (`local`) + RabbitMQ UI optional |
