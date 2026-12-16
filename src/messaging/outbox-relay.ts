@@ -1,5 +1,6 @@
 import type { Options } from 'amqplib';
 import type pg from 'pg';
+import { recordMessagePublished } from '../metrics.js';
 import { prepareOutgoingMessage, type OutgoingMessageType } from './envelope.js';
 import {
   createPinoMessagingLogger,
@@ -370,6 +371,7 @@ export class OutboxRelay {
         );
 
         published += 1;
+        recordMessagePublished(row.type);
         this.logger.info('Published outbox message', {
           seq: row.seq,
           messageId: row.message_id,

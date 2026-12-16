@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { Histogram, Counter, Gauge, Registry } from 'prom-client';
 import type { Request, RequestHandler, Response } from 'express';
+import type { OutboxMessageType } from './bookings/outbox.js';
 import { requestLogger, withRequestLogContext } from './logger.js';
 
 const registry = new Registry();
@@ -33,8 +34,27 @@ export const rabbitmqConnected = new Gauge({
   help: 'Whether the RabbitMQ connection is established (0 or 1).',
   registers: [registry],
 });
+const messagesPublished = new Counter({
+  name: 'places_messages_published_total',
+  help: 'Outbox messages published to RabbitMQ and confirmed by the broker.',
+  labelNames: ['type'] as const,
+  registers: [registry],
+});
+const messagesConsumed = new Counter({
+  name: 'places_messages_consumed_total',
+  help: 'RabbitMQ messages consumed, by outcome.',
+  labelNames: ['type', 'result'] as const,
+  registers: [registry],
+});
 outboxPending.set(0);
 rabbitmqConnected.set(0);
+// A series that first appears at 1 has no earlier sample, so increase() would miss the first message.
+for (const type of ['BookingConfirmed', 'BookingCancelled'] satisfies OutboxMessageType[]) {
+  messagesPublished.labels(type).inc(0);
+}
+for (const result of ['cancelled', 'ignored', 'rejected', 'requeued'] satisfies MessageConsumedResult[]) {
+  messagesConsumed.labels('EventCancelled', result).inc(0);
+}
 
 export function setOutboxPending(value: number): void {
   outboxPending.set(value);
@@ -42,6 +62,16 @@ export function setOutboxPending(value: number): void {
 
 export function setRabbitmqConnected(connected: boolean): void {
   rabbitmqConnected.set(connected ? 1 : 0);
+}
+
+export function recordMessagePublished(type: string): void {
+  messagesPublished.labels(type).inc();
+}
+
+export type MessageConsumedResult = 'cancelled' | 'ignored' | 'rejected' | 'requeued';
+
+export function recordMessageConsumed(type: string, result: MessageConsumedResult): void {
+  messagesConsumed.labels(type, result).inc();
 }
 
 const OPERATIONAL_PROBE_ROUTES = new Set(['/health/live', '/health/ready', '/metrics']);

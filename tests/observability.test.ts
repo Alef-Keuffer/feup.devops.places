@@ -97,6 +97,16 @@ describe('observability logging', () => {
     expect(idleExposition).toContain('places_rabbitmq_connected 0');
   });
 
+  it('exposes every message counter series from the start, so increase() counts the first message', async () => {
+    const exposition = await metricsPayload();
+    for (const type of ['BookingConfirmed', 'BookingCancelled']) {
+      expect(exposition).toContain(`places_messages_published_total{type="${type}"} 0`);
+    }
+    for (const result of ['cancelled', 'ignored', 'rejected', 'requeued']) {
+      expect(exposition).toContain(`places_messages_consumed_total{type="EventCancelled",result="${result}"} 0`);
+    }
+  });
+
   it('trims X-Correlation-Id in readCorrelationId and falls back to currentCorrelationId when whitespace-only', () => {
     const reqWithHeader = (value?: string) =>
       ({ header: (name: string) => (name.toLowerCase() === 'x-correlation-id' ? value : undefined) }) as unknown as Request;

@@ -3,6 +3,7 @@ import type pg from 'pg';
 import { buildBookingCancelledPayload, insertOutboxMessage } from '../bookings/outbox.js';
 import { systemClock, type Clock } from '../clock.js';
 import { withTransaction } from '../db/pool.js';
+import { recordMessageConsumed } from '../metrics.js';
 import { extractCorrelationId, parseEventCancelledMessage } from './envelope.js';
 import {
   createPinoMessagingLogger,
@@ -152,6 +153,7 @@ export async function processEventCancelledDelivery(
       ...(correlationId !== undefined && { correlationId }),
     };
     logger.warn('Rejecting invalid EventCancelled message to DLQ', context);
+    recordMessageConsumed('EventCancelled', 'rejected');
     safeNack(channel, msg, false, logger, context);
     return;
   }
@@ -178,6 +180,7 @@ export async function processEventCancelledDelivery(
     } else {
       logger.info('Ignored EventCancelled with no active Booking', logContext);
     }
+    recordMessageConsumed('EventCancelled', result.cancelled ? 'cancelled' : 'ignored');
 
     safeAck(channel, msg, logger, logContext);
   } catch (error) {
@@ -185,6 +188,7 @@ export async function processEventCancelledDelivery(
       ...logContext,
       error: error instanceof Error ? error.message : String(error),
     });
+    recordMessageConsumed('EventCancelled', 'requeued');
     safeNack(channel, msg, true, logger, logContext);
   }
 }

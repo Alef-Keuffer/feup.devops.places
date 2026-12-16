@@ -122,6 +122,25 @@ describe('E.3 container, Compose, observability, and secrets configuration', () 
     expect(dashboard.panels.some((panel) => panel.type === 'logs' && (panel.targets ?? []).some((t) => (t.expr ?? '').includes('{application="places"}')))).toBe(true);
   });
 
+  it('groups the messaging counters and gauges under an "I6 · Messaging" Overview row', () => {
+    const dashboard = JSON.parse(fromRepo('observability/grafana/dashboards/places-overview.json')) as {
+      panels: Array<{ title: string; type: string; gridPos: { y: number }; targets?: Array<{ expr?: string }> }>;
+    };
+    const row = dashboard.panels.find((panel) => panel.type === 'row' && panel.title === 'I6 · Messaging');
+    expect(row).toBeDefined();
+    const rowPanels = dashboard.panels.filter((panel) => panel.type !== 'row' && panel.gridPos.y > row!.gridPos.y);
+    const rowExprs = rowPanels.flatMap((panel) => (panel.targets ?? []).map((t) => t.expr ?? ''));
+    for (const metric of [
+      'places_messages_published_total',
+      'places_messages_consumed_total',
+      'places_rabbitmq_connected',
+      'places_outbox_pending',
+    ]) {
+      expect(rowExprs.some((expr) => expr.includes(metric))).toBe(true);
+    }
+    expect(rowPanels.every((panel) => panel.title.startsWith('I6 · '))).toBe(true);
+  });
+
   it('prefixes every Overview row and panel title with a rubric ID from the grading rubric', () => {
     const rubricIds = new Set(
       [...fromRepo('docs/project-grading-rubric.md').matchAll(/^- \*\*([A-Z]\d+) \(/gm)].map((match) => match[1]),
