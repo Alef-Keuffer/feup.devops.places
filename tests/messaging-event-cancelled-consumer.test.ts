@@ -9,6 +9,23 @@ import {
   startEventCancelledConsumer,
 } from '../src/messaging/event-cancelled-consumer.js';
 import { RABBITMQ_TOPOLOGY, RabbitMQManager, type MessagingLogger } from '../src/messaging/rabbitmq.js';
+import { metricsPayload } from '../src/metrics.js';
+
+async function consumedCount(result: string): Promise<number> {
+  const line = (await metricsPayload())
+    .split('\n')
+    .find((l) => l.startsWith(`places_messages_consumed_total{type="EventCancelled",result="${result}"}`));
+  return line === undefined ? 0 : Number(line.split(' ').pop());
+}
+
+/** PostgreSQL pool whose `DELETE FROM booking ... RETURNING` yields `deleted` and every other statement no rows. */
+function makeDeletePool(deleted: Array<Record<string, string>>): pg.Pool {
+  const client = {
+    query: vi.fn(async (text: string) => ({ rows: text.trimStart().startsWith('DELETE FROM booking') ? deleted : [] })),
+    release: vi.fn(),
+  };
+  return { connect: vi.fn().mockResolvedValue(client) } as unknown as pg.Pool;
+}
 
 interface RecordedDeliveryAction {
   action: 'ack' | 'nack';
@@ -310,6 +327,37 @@ describe('processEventCancelledDelivery', () => {
         msg: 'Failed to nack EventCancelled message',
       }),
     );
+  });
+});
+
+describe('places_messages_consumed_total', () => {
+  function validMessage(): ConsumeMessage {
+    return makeMessage({
+      messageId: randomUUID(),
+      type: 'EventCancelled',
+      occurredAt: '2027-06-01T12:00:00Z',
+      schemaVersion: 1,
+      payload: { eventId: randomUUID() },
+    });
+  }
+
+  it.each([
+    [
+      'cancelled',
+      () => makeDeletePool([{ id: randomUUID(), event_id: randomUUID(), promoter_id: randomUUID(), venue_id: randomUUID() }]),
+      validMessage,
+    ],
+    ['ignored', () => makeDeletePool([]), validMessage],
+    ['requeued', () => makeFailingPool(new Error('connection terminated unexpectedly')), validMessage],
+    ['rejected', () => makeUnusedPool().pool, () => makeMessage('{not-valid-json')],
+  ])('counts one EventCancelled delivery with result="%s"', async (result, makePool, makeMsg) => {
+    const before = await consumedCount(result);
+
+    await processEventCancelledDelivery(new FakeConsumerChannel() as unknown as Channel, makeMsg(), makePool(), {
+      logger: createMemoryLogger().logger,
+    });
+
+    expect(await consumedCount(result)).toBe(before + 1);
   });
 });
 

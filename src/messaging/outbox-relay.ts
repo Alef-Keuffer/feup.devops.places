@@ -1,5 +1,6 @@
 import type { Options } from 'amqplib';
 import type pg from 'pg';
+import { recordMessagePublished } from '../metrics.js';
 import { prepareOutgoingMessage, type OutgoingMessageType } from './envelope.js';
 import {
   createPinoMessagingLogger,
@@ -350,6 +351,7 @@ export class OutboxRelay {
             prepared.properties,
             this.confirmTimeoutMs,
           );
+          recordMessagePublished(row.type);
         } catch (error) {
           failed = true;
           this.logger.warn('Failed to publish outbox message; stopping batch for retry', {

@@ -203,6 +203,8 @@ describe('internal listener', () => {
       'http_request_duration_seconds',
       'places_outbox_pending',
       'places_rabbitmq_connected',
+      'places_messages_published_total',
+      'places_messages_consumed_total',
     ]);
     expect(exposition).toMatch(/http_requests_total\{method="GET",route="\/health\/live",status_code="200",listener="internal"\} [1-9]\d*/);
     expect(exposition).toMatch(/http_request_errors_total\{method="GET",route="unmatched",status_class="4xx",listener="public"\} [1-9]\d*/);

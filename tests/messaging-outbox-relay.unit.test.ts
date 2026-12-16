@@ -17,6 +17,14 @@ import {
   RABBITMQ_TOPOLOGY,
   type MessagingLogger,
 } from '../src/messaging/rabbitmq.js';
+import { metricsPayload } from '../src/metrics.js';
+
+async function publishedCount(type: string): Promise<number> {
+  const line = (await metricsPayload())
+    .split('\n')
+    .find((l) => l.startsWith(`places_messages_published_total{type="${type}"}`));
+  return line === undefined ? 0 : Number(line.split(' ').pop());
+}
 
 interface RecordedPublish {
   exchange: string;
@@ -493,5 +501,28 @@ describe('OutboxRelay (unit)', () => {
     await relay.stop();
     await relay.stop(); // idempotent
     expect(() => relay.start()).toThrow(/stopped/i);
+  });
+
+  it('counts each confirmed publish in places_messages_published_total by message type', async () => {
+    const fakeDb = createFakeOutboxPool([makeConfirmedRow('1'), makeConfirmedRow('2'), makeCancelledRow('3')]);
+    const fakePub = createFakePublisher(true);
+    let attempt = 0;
+    fakePub.setPublishImpl(async () => {
+      attempt += 1;
+      if (attempt === 2) throw new Error('RabbitMQ publish confirm timed out after 5000ms');
+    });
+    const confirmedBefore = await publishedCount('BookingConfirmed');
+    const cancelledBefore = await publishedCount('BookingCancelled');
+    const relay = new OutboxRelay({ pool: fakeDb.pool, publisher: fakePub.publisher, logger: createMemoryLogger().logger });
+
+    await relay.pollOnce(); // row 1 confirmed, row 2 fails: only the confirmed publish counts
+    expect(await publishedCount('BookingConfirmed')).toBe(confirmedBefore + 1);
+    expect(await publishedCount('BookingCancelled')).toBe(cancelledBefore);
+
+    await relay.pollOnce();
+    expect(await publishedCount('BookingConfirmed')).toBe(confirmedBefore + 2);
+    expect(await publishedCount('BookingCancelled')).toBe(cancelledBefore + 1);
+
+    await relay.stop();
   });
 });
