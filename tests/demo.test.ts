@@ -452,12 +452,12 @@ async function localStack(internal: Handler = () => [404, {}]): Promise<Record<s
  * A fake `docker` on PATH. `docker compose ... ps --format ...` prints `ps` (one "service state exit-code" per
  * line), `docker compose ... config --services` prints `services`, and every call is logged to `log`.
  */
-function fakeDocker(ps: string, services = ''): Record<string, string> {
+function fakeDocker(ps: string, services: string | null = ''): Record<string, string> {
   const dir = mkdtempSync(join(tmpdir(), 'fake-docker-'));
   tempDirs.push(dir);
   const log = join(dir, 'calls');
   writeFileSync(join(dir, 'ps'), ps);
-  writeFileSync(join(dir, 'services'), services);
+  if (services !== null) writeFileSync(join(dir, 'services'), services);
   writeFileSync(
     join(dir, 'docker'),
     `#!/usr/bin/env bash
@@ -470,7 +470,7 @@ esac
 `,
   );
   chmodSync(join(dir, 'docker'), 0o755);
-  return { PATH: `${dir}:${process.env.PATH}`, FAKE_DOCKER_LOG: log };
+  return { PATH: `${dir}:${process.env.PATH}`, FAKE_DOCKER_LOG: log, DEMO_GROUP4_DIR: dir };
 }
 
 const LOCAL_SERVICES = 'postgres\nrabbitmq\nrabbitmq-init\nplaces-1\nplaces-2\nnginx\n';
@@ -496,29 +496,60 @@ describe('demo.sh diagram (A1)', () => {
 });
 
 describe('demo.sh integrated (G3)', () => {
+  it.each([
+    [null, 'config --services failed'],
+    ['', 'config lists no services'],
+  ])('fails clearly when config returns %s', async (services, message) => {
+    const { code, stderr } = await demo(['integrated'], fakeDocker('gateway running 0\n', services));
+    expect(code).not.toBe(0);
+    expect(stderr).toContain(message);
+  });
+
+  it('names a configured service even when its container never existed', async () => {
+    const docker = fakeDocker('gateway running 0\n', 'gateway\ng5-places\n');
+    const { code, stderr } = await demo(['integrated'], {
+      ...docker,
+      DEMO_INTEGRATED_URL: await fakeListener(404, '{}'),
+    });
+    expect(code).not.toBe(0);
+    expect(stderr).toContain('g5-places (not started)');
+  });
+
   it("refuses to run when G4's integrated stack is not up", async () => {
-    const env = { DEMO_INTEGRATED_URL: await fakeListener(404, '{}'), ...fakeDocker('') };
+    const env = { DEMO_INTEGRATED_URL: DOWN_URL, ...fakeDocker('', 'gateway\n') };
     const { code, stderr } = await demo(['integrated'], env);
     expect(code).not.toBe(0);
-    expect(stderr).toContain("stack 'integrated' is not up");
+    expect(stderr).toContain('gateway (not started)');
   });
 
   it("shows docker compose ps of G4's dcn-integration project and passes when every service runs", async () => {
-    const docker = fakeDocker('gateway running 0\ng5-places running 0\ng2-event-service running 0\n');
+    const docker = fakeDocker(
+      'gateway running 0\ng5-places running 0\nbroker-init exited 0\ng1-migrate exited 0\ng2-event-migrate exited 0\ng2-promoter-migrate exited 0\n',
+      'gateway\ng5-places\nbroker-init\ng1-migrate\ng2-event-migrate\ng2-promoter-migrate\n',
+    );
     const env = { DEMO_INTEGRATED_URL: await fakeListener(404, '{}'), ...docker };
     const { code, stdout } = await demo(['integrated'], env);
     expect(stdout).toContain('g5-places running');
     expect(stdout).toContain('PASS integrated');
     expect(code).toBe(0);
-    expect(readFileSync(docker.FAKE_DOCKER_LOG!, 'utf8')).toContain('compose -p dcn-integration ps');
+    const calls = readFileSync(docker.FAKE_DOCKER_LOG!, 'utf8');
+    const compose = 'compose -p dcn-integration -f compose.integration.yaml';
+    expect(calls).toContain(`${compose} config --services`);
+    expect(calls).toContain(`${compose} ps -a --format`);
   });
 
-  it('fails naming a service of the integrated stack that is not running', async () => {
-    const docker = fakeDocker('gateway running 0\ng5-places restarting 1\n');
+  it.each([
+    ['g5-places', 'restarting 1'],
+    ['g5-places', 'exited 0'],
+    ['g5-places', 'exited 1'],
+    ['g1-migrate', 'exited 1'],
+    ['broker-init', 'exited 137'],
+  ])('rejects %s in state %s', async (service, state) => {
+    const docker = fakeDocker(`gateway running 0\n${service} ${state}\n`, `gateway\n${service}\n`);
     const env = { DEMO_INTEGRATED_URL: await fakeListener(404, '{}'), ...docker };
     const { code, stderr } = await demo(['integrated'], env);
     expect(code).not.toBe(0);
-    expect(stderr).toContain('g5-places');
+    expect(stderr).toContain(`${service} (${state.split(' ')[0]}`);
   });
 });
 

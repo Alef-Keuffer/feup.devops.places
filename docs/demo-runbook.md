@@ -57,9 +57,16 @@ Time spent fixing setup counts against the 20-minute slot (`docs/project-grading
 
 ### 3. Integrated stack (`integrated`) — start T-20 min
 
-- [ ] Pull `FEUP-DevOps-26-27/group4` (with [integration/g5.yaml](https://github.com/FEUP-DevOps-26-27/group4/blob/main/integration/g5.yaml) at our Delivery 2 tag and `REVIEWS_URL` set) and start Compose project `dcn-integration` (`docker compose -p dcn-integration -f compose.integration.yaml up -d`).
-- [ ] Avoid the `localhost:8080` port collision with local Nginx: run `dcn-integration` on a second presenter laptop, or bind G4's Gateway to a different host port and export `DEMO_INTEGRATED_URL`.
-- [ ] Confirm every service in `dcn-integration` is running (`docker compose -p dcn-integration ps`).
+- [ ] On the integrated laptop, locate the [Group 4 checkout](https://github.com/FEUP-DevOps-26-27/group4) used for startup. Run `docker compose ls -a` and look for the directory containing `compose.integration.yaml` in the `dcn-integration` row. The default is `../group4` beside the Places checkout. For another location, export `DEMO_GROUP4_DIR` as its absolute path.
+- [ ] Check that Group 4's `dcn_architecture/.env` is filled in and [integration/g5.yaml](https://github.com/FEUP-DevOps-26-27/group4/blob/main/integration/g5.yaml) has our Delivery 2 pin and `REVIEWS_URL` (#168). Use a second laptop to avoid port collisions. If the Gateway port changes, export both `GATEWAY_PORT` and the matching `DEMO_INTEGRATED_URL`.
+- [ ] From Places, run both commands in the same shell with the same Docker context and exported variables. Startup uses the default profiles. For extra profiles, export `COMPOSE_PROFILES` before both commands.
+
+  ```bash
+  (cd "${DEMO_GROUP4_DIR:-../group4}" && docker compose -p dcn-integration -f compose.integration.yaml up -d --build)
+  ./scripts/demo.sh integrated
+  ```
+
+- [ ] Check for `PASS integrated`. The step compares `config --services` with `ps -a`, then checks that the Gateway answers. Only `broker-init`, `g1-migrate`, `g2-event-migrate` and `g2-promoter-migrate` may exit with code 0. For a missing or stopped service, inspect startup output and the named service's logs in the same project.
 
 ### 4. Dashboards and browser tabs — open T-15 min
 

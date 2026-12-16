@@ -15,7 +15,7 @@
 #               /venue-charges (G3 Billing), and /ratings (G1 Reviews)
 #   integrated  DEMO_INTEGRATED_URL (default http://localhost:8080, G4's Gateway; set it empty to mark the
 #               stack down) and the containers of
-#               G4's Compose project dcn-integration
+#               G4's Compose project dcn-integration in DEMO_GROUP4_DIR (default ../group4 beside this repo)
 # Other services the steps call:
 #   DEMO_REVIEWS_URL         G1 Reviews (default: the REVIEWS_URL that container places-1 runs with)
 #   DEMO_RATED_VENUE_ID      optional Venue id whose cached G1 Rating `scenario` must verify
@@ -71,7 +71,7 @@ diagram         local       A1        no    docker compose ps: every service of 
 data            local       A3        no    the call refreshRatings makes to G1, GET /api/v1/ratings/venues, then that Rating in Places
 communication   local       A4        no    POST /bookings as G2 answers 201, then BookingConfirmed arrives on exchange places
 tokens          local       A5        no    G4 POST /users/login as Venue Manager and Promoter, the roles each token carries
-integrated      integrated  G3        no    docker compose ps of the G4 compose.integration.yaml: every service runs
+integrated      integrated  G3        no    compare G4 compose.integration.yaml config --services with ps -a
 '
 
 die() { echo "demo.sh: $*" >&2; exit 1; }
@@ -140,19 +140,27 @@ show_services() {
   docker compose "$@" ps -a
 }
 
-# require_running SERVICES: fails naming each of SERVICES that STATES does not show running.
-# A one-shot job that exited 0 (rabbitmq-init) counts as running.
-require_running() {
-  local bad
-  bad=$(printf '%s\n' "$STATES" | awk -v want="$(printf '%s' "$1" | tr '\n' ' ')" '
-    { state[$1] = $2; code[$1] = $3 }
+# Compare every configured service with ps -a, including completed setup jobs.
+check_services() {
+  local jobs=$1 services bad
+  shift
+  services=$(docker compose "$@" config --services) || die "docker compose $* config --services failed"
+  [[ "$services" =~ [^[:space:]] ]] || die "docker compose $* config lists no services"
+  show_services "$@"
+  bad=$(printf '%s\n' "$STATES" | awk -v want="$(printf '%s' "$services" | tr '\n' ' ')" -v jobs=" $jobs " '
+    NF {
+      seen[$1] = 1
+      if ($2 == "running") next
+      if ($2 == "exited" && $3 == "0" && index(jobs, " " $1 " ")) next
+      failure[$1] = $2 ($2 == "exited" ? " " $3 : "")
+    }
     END {
       n = split(want, w, /[[:space:]]+/)
       for (i = 1; i <= n; i++) {
         s = w[i]
         if (s == "") continue
-        if (!(s in state)) print s " (not started)"
-        else if (state[s] != "running" && !(state[s] == "exited" && code[s] == 0)) print s " (" state[s] ")"
+        if (!(s in seen)) print s " (not started)"
+        else if (s in failure) print s " (" failure[s] ")"
       }
     }')
   [ -z "$bad" ] || die "not running: $(printf '%s\n' "$bad" | paste -sd, -)"
@@ -349,12 +357,7 @@ step_o2() {
 }
 
 step_diagram() {
-  local compose="$ROOT/docker-compose.yml"
-  show_services -f "$compose"
-  local services
-  services=$(docker compose -f "$compose" config --services) || die "docker compose config: failed"
-  [ -n "$services" ] || die "docker-compose.yml lists no services"
-  require_running "$services"
+  check_services rabbitmq-init -f "$ROOT/docker-compose.yml"
 }
 
 step_data() {
@@ -727,9 +730,11 @@ step_ci() {
 }
 
 step_integrated() {
-  show_services -p dcn-integration
-  [ -n "$STATES" ] || die "stack 'integrated' is not up: G4's Compose project dcn-integration has no containers"
-  require_running "$(printf '%s\n' "$STATES" | awk '{ print $1 }')"
+  local group4=${DEMO_GROUP4_DIR:-"$ROOT/../group4"}
+  cd "$group4" || die "set DEMO_GROUP4_DIR to the Group 4 checkout containing compose.integration.yaml"
+  check_services "broker-init g1-migrate g2-event-migrate g2-promoter-migrate" \
+    -p dcn-integration -f compose.integration.yaml
+  require_stack integrated
 }
 
 CURRENT_STEP=''
@@ -748,7 +753,8 @@ run_step() {
   CURRENT_STEP="$name ($stack)"
   trap on_step_exit EXIT
   (
-    require_stack "$stack"
+    # Report missing services even if the integrated Gateway itself is down.
+    if [ "$stack" != integrated ]; then require_stack "$stack"; fi
     case $name in ops|compose|security|event) prepare_local_tokens "$name" ;; esac
     if declare -F "step_$name" >/dev/null; then
       "step_$name"
