@@ -55,13 +55,13 @@ ROOT=$(cd "$(dirname "$0")/.." && pwd)
 # `health` is the framework's own check that the local stack answers; it demonstrates no rubric item.
 #  step           stack       item      safe  what it runs
 STEPS='
-scenario        prod        G1,G2     yes   end-to-end scenario through the AWS Gateway with production tokens
+scenario        prod        G1,G2,I6  yes   end-to-end scenario through the AWS Gateway with production tokens
 health          local       -         yes   GET internal /health/live answers 200 {"status":"ok"}
 ops             local       I1,A2     no    submitVenue, getVenue, requestBooking, checkAvailability
 compose         local       I5        no    on a fresh clone: docker compose down, up; a Venue made before is kept
 openapi         local       I2        yes   searchVenues and getVenue of no Venue; each answered status is in openapi.yaml
 security        local       I3        no    POST /venues: no token 401, wrong role 403, venue-manager 201
-event           local       I6,A4     no    publish EventCancelled; the Places consumer removes the Booking
+event           local       I6,A4     no    supplementary to scenario: play G2, publish EventCancelled; the Places consumer removes the Booking
 r1              local       R1        no    stop RabbitMQ: a Booking still answers 201, waits in the outbox, flushes on restart
 r2              local       R2        no    kill, then stop, places-1 under load: every request answers 200
 traffic         local       O1        no    send 2xx, 401, 403 and 404 requests for the Grafana panels
@@ -520,6 +520,8 @@ step_scenario() {
     --data "{\"placeId\":\"$venue_id\"}"
   booking_id=$(json 'd.reservationId ?? ""')
   [ -n "$booking_id" ] || die "bookPlace answered no reservationId"
+  # One line naming all three ids, so each peer reaction below can be traced to the same Booking (I6).
+  echo "  Booking $booking_id of Event $event_id on Venue $venue_id"
   expect POST "$PROD_URL/events/$event_id/publish" 204 '' -H "authorization: Bearer $promoter_token"
 
   # 5. Places publishes BookingConfirmed on exchange places; G3 Billing creates a PENDING venue charge.

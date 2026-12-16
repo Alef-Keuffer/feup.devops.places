@@ -50,7 +50,7 @@ Producer
 :   Places, from `cancelBooking`, `cancelVenueBooking` or `handleEventCancelled`. For a Rebooking, `requestBooking` publishes it for the Booking being replaced.
 
 Consumers
-:   Events (G2), via its durable queue `g2.event-service.booking-cancelled`, which matches the message to its Event by `bookingId` and ignores it when `cancelledBy` is `events`; when the Venue Manager cancelled, this message is the only way Events learns that its Event no longer has the Venue (L15). Billing (G3), via its durable queue `g3.billing.BookingCancelled`, which cancels the Booking's bill if the Promoter hasn't paid it yet.
+:   Events (G2), via its durable queue `g2.event-service.booking-cancelled`, which matches the message to its Event by `bookingId` and ignores it when `cancelledBy` is `events`; when the Venue Manager cancelled, this message is the only way Events learns that its Event no longer has the Venue (L15). Billing (G3), via its durable queue `g3.billing.BookingCancelled`, which cancels the Booking's bill if the Promoter hasn't paid it yet. Sec. \ref{messages-through-the-shared-broker-i6} follows this message through the production demo, from the Venue Manager's cancellation to both consumers' reactions.
 
 Sent when
 :   Places has cancelled a Booking, whoever cancelled it (FR-32).
