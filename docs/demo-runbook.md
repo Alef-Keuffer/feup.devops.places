@@ -11,7 +11,7 @@ Run `./scripts/present.sh --preview` to read the cues without contacting any ser
 | Command | When to use it |
 |---|---|
 | `./scripts/present.sh --local` | Skip production and start with the broker outage. Start the local Compose stack first and open Grafana. No demo accounts or rated venue needed. |
-| `./scripts/present.sh --full` | Run the graded sequence. Keep the examiner-selected calls ready. If the integrated stack is on another laptop, run the final step there. |
+| `./scripts/present.sh --full` | Run the graded sequence. Keep the examiner-selected calls ready. At the final prompt type `s` on the local laptop and run `./scripts/demo.sh integrated` on the second laptop. |
 | `./scripts/present.sh --from r2` | Resume the short talk at replica failure. Combine with `--full` to resume the graded sequence. |
 | `./scripts/present.sh -d` | Disable the typing effect. Commands still execute. Add `--preview` to read any programme offline. |
 
@@ -95,6 +95,27 @@ Time spent fixing setup counts against the 20-minute slot (`docs/project-grading
 
 ---
 
+## Figure 3 walkthrough (A1)
+
+Open Figure 3 in the report PDF on both laptops. Keep it visible beside each terminal. Run the commands from the Places checkout on the indicated laptop. In each output, point to the named rows under `Figure 3` after the full Compose listing.
+
+1. **13:00, local laptop** — Run `./scripts/demo.sh diagram`. Trace the two paths from Nginx through the replicas to their shared database. Show `PASS diagram`. Continue with `data`, `communication` and `tokens` here.
+2. **14:45, integrated laptop** — Run `./scripts/demo.sh integrated` in the startup shell. Start at the Gateway, then point to the peers and broker. Show `PASS integrated` for both A1 and G3. The local laptop needs no Group 4 checkout.
+
+| Figure 3 | Stack | Live evidence |
+|---|---|---|
+| Nginx, Places and PostgreSQL | Local | `nginx`, `places-1`, `places-2` and `postgres` running. The shared stack has only one replica. |
+| Gateway and Users (G4) | Integrated | `gateway` and `users` running. The step also checks that the Gateway answers HTTP. |
+| Broker (G4) | Integrated | `broker` running. `events` and `places` are durable topic exchanges on that RabbitMQ broker. |
+| Reviews (G1) | Integrated | `g1-reviews` running |
+| Events (G2) | Integrated | `g2-event-api` and `g2-event-worker` running |
+| Tickets and Billing (G3) | Integrated | `g3-ticketing` and `g3-billing` running |
+| Places (G5) | Integrated | `g5-places` running alongside the peers for G3 |
+
+The Promoter and Venue Manager are people. The local `rabbitmq` supports local exercises. Use the shared `broker` row for G4.
+
+**Rehearsal.** Run both steps with the figure open before presenting. If Tickets never started, point to `g3-ticketing (not started)` and `FAIL integrated`. If the service is absent from the configuration itself, the script lists it under `Figure 3 missing from Compose config`. Check the checkout and profiles, repeat the integrated startup above and rerun the step. To rehearse the missing-container case without disrupting peers, run `npx vitest run tests/demo.test.ts -t 'never existed'` from Places.
+
 ## Timings and speakers (20:00 total)
 
 Budget from `docs/project-grading-rubric.md`: **5:00 Scenario** (`00:00–05:00`), **10:00 Checks** (`05:00–15:00`), **5:00 Questions** (`15:00–20:00`). Run `./scripts/demo.sh plan` for each step's stack, rubric item, and execution details.
@@ -120,11 +141,11 @@ Budget from `docs/project-grading-rubric.md`: **5:00 Scenario** (`00:00–05:00`
 | `traffic` | 0:45 | 10:45–11:30 | Afonso da Cruz Pimenta | Switch to Grafana Overview dashboard panels |
 | `o2` | 0:45 | 11:30–12:15 | Afonso da Cruz Pimenta | Open Grafana URL with `var-correlation_id` |
 | `ci` | 0:45 | 12:15–13:00 | Afonso da Cruz Pimenta | Terminal + GitHub Actions / Issues / PRs tabs |
-| `diagram` | 0:30 | 13:00–13:30 | Alef Keuffer | Report PDF A1 diagram side-by-side with terminal |
+| `diagram` | 0:30 | 13:00–13:30 | Alef Keuffer | Figure 3 beside local terminal, show G5 |
 | `data` | 0:30 | 13:30–14:00 | Alef Keuffer | Terminal (`local`); point to G1 `Rating` match |
 | `communication` | 0:30 | 14:00–14:30 | Alef Keuffer | Terminal (`local`) |
 | `tokens` | 0:15 | 14:30–14:45 | Alef Keuffer | Terminal (`local`) |
-| `integrated` | 0:15 | 14:45–15:00 | Alef Keuffer | Second laptop / terminal (`integrated`) |
+| `integrated` | 0:15 | 14:45–15:00 | Alef Keuffer | Figure 3 beside integrated terminal, finish A1 and show G3 |
 
 ### Part 3 — Questions (5:00)
 
