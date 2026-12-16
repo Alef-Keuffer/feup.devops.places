@@ -67,6 +67,13 @@ describe('E.3 container, Compose, observability, and secrets configuration', () 
     expect(compose).not.toMatch(/GF_SECURITY_ADMIN_PASSWORD:\s*[^$\s]/);
   });
 
+  it('restarts production replicas after a host reboot, where a graceful shutdown exits 0', () => {
+    const prod = fromRepo('docker-compose.prod.yml');
+    expect(prod).toMatch(/x-places-prod: &places-prod\n(?:\s+#.*\n)*\s+restart: unless-stopped\n/);
+    expect(prod).toContain('places-1: *places-prod');
+    expect(prod).toContain('places-2: *places-prod');
+  });
+
   it('configures Prometheus 5s direct replica scrapes and Grafana datasources + dashboard JSON', () => {
     const prometheus = fromRepo('observability/prometheus/prometheus.yml');
     expect(prometheus).toContain('scrape_interval: 5s');

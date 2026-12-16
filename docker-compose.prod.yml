@@ -5,6 +5,8 @@
 # Only Caddy publishes ports: the internal listener is reachable only through Caddy's allowlist.
 
 x-places-prod: &places-prod
+  # A graceful shutdown exits 0, which on-failure never restarts, so a host reboot left both replicas down (#200).
+  restart: unless-stopped
   environment:
     RABBITMQ_URL: ${PROD_RABBITMQ_URL}
     REVIEWS_URL: ${PROD_REVIEWS_URL}
