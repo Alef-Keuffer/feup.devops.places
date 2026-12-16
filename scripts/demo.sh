@@ -736,17 +736,33 @@ step_event() {
 }
 
 step_ci() {
-  local run issues prs
-  # I7: the latest run on main is green.
-  run=$(gh run list --workflow ci.yml --branch main --limit 1 --json databaseId,conclusion \
-    --jq '.[0] | select(.conclusion == "success") | .databaseId') || die "gh could not list the CI runs"
-  [ -n "$run" ] || die "the latest CI run on main is not green"
-  gh run view "$run" || die "gh could not open run $run"
-  # ci.yml is the gate: a failed run is a failing test, coverage below 50%, lint or the secret scan.
-  run=$(gh run list --workflow ci.yml --status failure --limit 1 --json databaseId --jq '.[0].databaseId // empty') ||
+  local main_sha main_run_info run conclusion head_sha failed_run failed_step issues prs
+  # I7: the latest commit on main has a green CI run.
+  main_sha=$(gh api repos/:owner/:repo/commits/main --jq .sha) ||
+    die "gh could not determine the latest main SHA"
+  [ -n "$main_sha" ] || die "missing latest main SHA"
+  main_run_info=$(gh run list --workflow ci.yml --branch main --limit 1 \
+    --json databaseId,conclusion,headSha \
+    --jq '.[0] // empty | "\(.databaseId) \(if .conclusion == "" then "pending" else .conclusion end) \(.headSha)"') ||
     die "gh could not list the CI runs"
-  [ -n "$run" ] || die "no failed CI run"
+  [ -n "$main_run_info" ] || die "no CI run found on main (missing evidence for $main_sha)"
+  read -r run conclusion head_sha <<<"$main_run_info"
+  [ "$head_sha" = "$main_sha" ] ||
+    die "latest CI run on main ($run) is stale (head $head_sha != latest main $main_sha)"
+  [ "$conclusion" = "success" ] ||
+    die "the latest CI run on main ($run for $main_sha) is not green (conclusion: $conclusion)"
   gh run view "$run" || die "gh could not open run $run"
+
+  # I7: open the verified historical run that failed on a test or <50% coverage gate
+  # (not a lint, secret scan, Docker, or infrastructure failure).
+  failed_run=${DEMO_CI_FAILED_RUN_ID:-49141166944}
+  failed_step=$(gh run view "$failed_run" --json conclusion,jobs \
+    --jq 'if .conclusion == "failure" then ([.jobs[] | select(.conclusion == "failure" and (.name | test("Tests & Coverage"))) | .steps[]? | select(.conclusion == "failure" and (.name | test("test|coverage"; "i"))) | .name] | join(",")) else empty end') ||
+    die "gh could not inspect failed CI run $failed_run"
+  [ -n "$failed_step" ] ||
+    die "CI run $failed_run is missing or nonqualifying (expected a failing test or <50% coverage gate, not lint, secret scan, or infrastructure failure)"
+  gh run view "$failed_run" || die "gh could not open run $failed_run"
+
   command -v gitleaks >/dev/null || die "gitleaks is not installed"
   (cd "$ROOT" && gitleaks git --no-banner --redact) || die "the secret scan found a secret in the git history"
   issues=$(gh issue list --state all --limit 10) || die "gh could not list the issues"

@@ -75,7 +75,7 @@ Time spent fixing setup counts against the 20-minute slot (`docs/project-grading
 - [ ] **RabbitMQ Management UI:** `http://localhost:15672` (optional broker view for `places`, `events`, and `g5.event-cancelled`).
 - [ ] **OpenAPI / Swagger UI:** `http://localhost:8080/docs` and `openapi.yaml` open in the editor (for I2).
 - [ ] **Delivery 2 Report PDF:** open at the A1 architecture diagram (for `diagram`).
-- [ ] **GitHub repository:** Actions (`ci.yml`), Issues, and Merged PRs tabs ready (for `ci`).
+- [ ] **GitHub repository:** Actions (`ci.yml`, incl. failed test-gate run `49141166944`), Issues, and Merged PRs tabs ready (for `ci`).
 
 ### 5. Accounts, tokens, and CLI tools — verify T-15 min
 

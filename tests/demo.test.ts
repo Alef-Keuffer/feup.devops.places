@@ -271,9 +271,25 @@ function fakeTools(leaks = 0): { env: Record<string, string>; log: string } {
   tool(
     'gh',
     `case "$*" in
-  "run list"*"--status failure"*) echo 902 ;;
-  "run list"*"--branch main"*) [ -n "$FAKE_MAIN_RED" ] || echo 901 ;;
-  "run list"*) echo 901 ;;
+  "api repos/:owner/:repo/commits/main"*) echo "\${FAKE_MAIN_SHA:-sha-main}" ;;
+  "run list"*"--branch main"*)
+    if [ -n "$FAKE_MAIN_MISSING" ]; then
+      true
+    elif [ -n "$FAKE_MAIN_STALE" ]; then
+      echo "900 success sha-old"
+    elif [ -n "$FAKE_MAIN_RED" ]; then
+      echo "901 failure \${FAKE_MAIN_SHA:-sha-main}"
+    else
+      echo "901 success \${FAKE_MAIN_SHA:-sha-main}"
+    fi
+    ;;
+  "run list"*) echo "901 success \${FAKE_MAIN_SHA:-sha-main}" ;;
+  "run view "*"--json"*)
+    case "$3" in
+      "\${FAKE_NONQUALIFYING_RUN:-903}") ;;
+      *) echo "Run unit and integration tests with >= 50% coverage gate" ;;
+    esac
+    ;;
   "run view"*) echo "run $3: ci.yml" ;;
   "issue list"*) echo "57 OPEN Grilling Session 3" ;;
   "pr list"*) echo "147 feat/issue-129-demo-framework MERGED" ;;
@@ -376,7 +392,7 @@ describe('demo.sh local checks', () => {
     expect(stdout).toContain('PASS ci');
     const log = readFileSync(tools.log, 'utf8');
     expect(log).toContain('gh run view 901');
-    expect(log).toContain('gh run view 902');
+    expect(log).toContain('gh run view 49141166944');
     expect(log).toContain('gitleaks git');
     expect(log).toMatch(/gh issue list/);
     expect(log).toMatch(/gh pr list --state merged/);
@@ -388,6 +404,30 @@ describe('demo.sh local checks', () => {
     const { code, stderr } = await demo(['ci'], { ...places.env, ...tools.env, FAKE_MAIN_RED: '1' });
     expect(code).not.toBe(0);
     expect(stderr).toContain('not green');
+  });
+
+  it('ci fails when the latest main SHA has no matching CI run or is stale', async () => {
+    const places = await fakePlaces();
+    const tools = fakeTools();
+    const missing = await demo(['ci'], { ...places.env, ...tools.env, FAKE_MAIN_MISSING: '1' });
+    expect(missing.code).not.toBe(0);
+    expect(missing.stderr).toContain('missing');
+
+    const stale = await demo(['ci'], { ...places.env, ...tools.env, FAKE_MAIN_STALE: '1' });
+    expect(stale.code).not.toBe(0);
+    expect(stale.stderr).toContain('stale');
+  });
+
+  it('ci rejects an unrelated failed run that is not a test or coverage gate failure', async () => {
+    const places = await fakePlaces();
+    const tools = fakeTools();
+    const { code, stderr } = await demo(['ci'], {
+      ...places.env,
+      ...tools.env,
+      DEMO_CI_FAILED_RUN_ID: '903',
+    });
+    expect(code).not.toBe(0);
+    expect(stderr).toContain('nonqualifying');
   });
 
   it('ci fails when the secret scan finds a leak', async () => {
