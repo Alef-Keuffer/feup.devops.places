@@ -1,6 +1,6 @@
 # Places runs on three stacks: a public EC2 production, local Compose, and Group 4's integrated Compose
 
-> **Status:** Accepted (2026-12-15). Amends [ADR-0011](./0011-jwt-validation-and-venue-manager-role.md) decision 3: the internal listener is now reachable from the internet, behind an IP allowlist.
+> **Status:** Accepted (2026-12-15). Amends [ADR-0011](./0011-jwt-validation-and-venue-manager-role.md) decision 3: the internal listener is now reachable from the internet, behind an IP allowlist. Amended by [ADR-0014](./0014-observability-runs-in-production.md) (2026-12-16) in decision 1 and its rejected option "An observability stack in production": the observability stack runs in production, behind one Caddy login.
 
 The Delivery 2 rubric grades three integration items, and each needs something different from where Places runs (`docs/project-grading-rubric.md`, Integration):
 

@@ -81,7 +81,7 @@ G2 will give us advance notice of changes to its auto-assigned address. G3 has y
 
 : Threats and mitigations. \label{tab:threats}
 
-In local development (`docker-compose.yml`), Nginx binds `:8081` alongside PostgreSQL (`:5432`), RabbitMQ's management port (`:15672`) and Grafana (which admits anonymous Viewers) on the host for convenience with placeholder passwords. In production (`docker-compose.prod.yml`), the `local-only` profile omits the local broker and observability stack, PostgreSQL and Nginx reset their host port mappings, and Caddy is the sole internet-facing container, enforcing TLS and the `remote_ip` allowlist in `Caddyfile` (ADR-0011 decision 4, ADR-0013).
+In local development (`docker-compose.yml`), Nginx binds `:8081` alongside PostgreSQL (`:5432`), RabbitMQ's management port (`:15672`) and Grafana (which admits anonymous Viewers) on the host for convenience with placeholder passwords. In production (`docker-compose.prod.yml`), the `local-only` profile omits the local broker, PostgreSQL, Nginx and the observability services reset their host port mappings, and Caddy is the sole internet-facing container, enforcing TLS and the `remote_ip` allowlist in `Caddyfile` (ADR-0011 decision 4, ADR-0013). On the observability host, Caddy asks for one `basic_auth` login before Grafana and the Prometheus UI, so Grafana's anonymous Viewer is reachable only behind it, and Prometheus, which has no login of its own, is never public (ADR-0014 decision 2). The bcrypt hash and the Grafana admin password live only in the host's `.env`.
 
 ## Demo: 401, 403 and success
 
