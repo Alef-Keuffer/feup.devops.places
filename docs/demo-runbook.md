@@ -30,13 +30,14 @@ Time spent fixing setup counts against the 20-minute slot (`docs/project-grading
 ### 1. Production stack (`prod`) — check T-60 min
 
 - [ ] Confirm the overnight `demo-smoke.yml` workflow run on GitHub Actions is green.
-- [ ] Verify the EC2 `t3.small` host (`i-04db750d86a49cf2f`, `eu-north-1`, Elastic IP `16.170.80.134`) is running the Delivery 2 tag (deployed with `./scripts/deploy.sh ec2-user@places.16-170-80-134.sslip.io delivery-2`; SSH `ssh -i ~/.ssh/id_ed25519 ec2-user@16.170-80-134`, checkout at `~/feup.devops.places`, `.env` mode `600` on host only with `PROD_RABBITMQ_URL`, `PROD_REVIEWS_URL`, `PUBLIC_HOST`, `INTERNAL_HOST`).
-- [ ] Confirm all five production containers (`postgres`, `places-1`, `places-2`, `nginx`, `caddy`) are up and healthy.
+- [ ] Verify the EC2 `c7i-flex.large` host (`i-04db750d86a49cf2f`, `eu-north-1`, Elastic IP `16.170.80.134`) is running the Delivery 2 tag (deployed with `./scripts/deploy.sh ec2-user@places.16-170-80-134.sslip.io delivery-2`; SSH `ssh -i ~/.ssh/id_ed25519 ec2-user@16.170-80-134`, checkout at `~/feup.devops.places`, `.env` mode `600` on host only with `PROD_RABBITMQ_URL`, `PROD_REVIEWS_URL`, `PUBLIC_HOST`, `INTERNAL_HOST`, `OBSERVABILITY_HOST`, `OBSERVABILITY_USER`, `OBSERVABILITY_PASSWORD_HASH`, `GRAFANA_ADMIN_USER`, `GRAFANA_ADMIN_PASSWORD`).
+- [ ] Confirm all nine production containers (`postgres`, `places-1`, `places-2`, `nginx`, `caddy`, `prometheus`, `loki`, `tempo`, `grafana`) are up, and the two replicas healthy.
 - [ ] Confirm production endpoints and peer wiring:
   - Public host (`PUBLIC_HOST` / G4 `g5Url`): `https://places.16-170-80-134.sslip.io`.
   - Internal host (`INTERNAL_HOST` / G2 `PLACES_API_URL` & G3 `PLACES_URL`): `https://places-internal.16-170-80-134.sslip.io` (Caddy IP-allowlisted for G2 `51.21.190.127` and G3 `13.53.98.231`; `403` from all other IPs).
   - G4 AWS Gateway (`https://lo3ybtubmd.execute-api.eu-north-1.amazonaws.com`) routes `/venues` to our public host.
   - G1 Reviews (`https://reviews-service-fhmv.onrender.com/api/v1/ratings/venues`) answers `200` (warm up Render free tier before the slot).
+  - Observability host (`OBSERVABILITY_HOST`): `https://observability.16-170-80-134.sslip.io` answers `401` on `/` and `/prometheus/` without the login. With it, `/` opens Grafana as a Viewer and `/prometheus/targets` shows `places-1` and `places-2` up.
 
 - [ ] Confirm G2 can still reach Places from its production EC2. Ask G2 to run the following check there and confirm `200`. From a machine outside the allowlist, the same request must return `403`.
 
@@ -46,6 +47,33 @@ Time spent fixing setup counts against the 20-minute slot (`docs/project-grading
   ```
 
   [G2's address is auto-assigned](groups/2026-12-15-g2-to-g5.md). Before a planned stop/start, coordinate with G2 and remove the old IP from the active Caddy allowlist before release. If it has already changed, remove the old IP immediately. Confirm the new IP with G2, update `Caddyfile`, redeploy and ensure Caddy has loaded the change. Repeat both checks.
+
+### Rolling out the observability host (ADR-0014)
+
+Run this once, before the first deploy that includes the observability host. Caddy refuses to start without the three `OBSERVABILITY_*` variables, and the public and internal hosts go down with it, so set them first.
+
+1. On your machine, choose the gate password. Keep it out of the repository and out of chat. It goes to graders only in the Moodle submission text (#196).
+2. On the host, make its bcrypt hash:
+
+   ```sh
+   docker run --rm caddy:2.10-alpine caddy hash-password --plaintext '<password>'
+   ```
+
+3. Add these lines to `~/feup.devops.places/.env` on the host, which stays mode `600`. Keep the hash in single quotes, so Compose does not read its `$` signs as variables:
+
+   ```sh
+   OBSERVABILITY_HOST=observability.16-170-80-134.sslip.io
+   OBSERVABILITY_USER=grader
+   OBSERVABILITY_PASSWORD_HASH='<the hash from step 2>'
+   GRAFANA_ADMIN_USER=admin
+   GRAFANA_ADMIN_PASSWORD=<a strong password, not admin>
+   ```
+
+4. Check that Compose reads them: `docker compose -f docker-compose.yml -f docker-compose.prod.yml config --quiet` prints no `variable is not set` warning.
+5. From your machine, deploy the release tag: `./scripts/deploy.sh ec2-user@places.16-170-80-134.sslip.io <tag>`.
+6. Run the observability host checks in the list above, and the public and internal host checks.
+
+Grafana stores its admin password in its volume on first start, so changing `GRAFANA_ADMIN_PASSWORD` later has no effect. To change it afterwards, run `docker compose exec grafana grafana cli admin reset-admin-password '<new password>'` on the host.
 
 ### 2. Local stack (`local`) — start T-30 min
 
