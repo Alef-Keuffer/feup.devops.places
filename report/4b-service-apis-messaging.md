@@ -27,7 +27,7 @@ Sent when
 :   Places has created a Booking (FR-24). Places saves the message with the Booking and publishes it shortly after, as Reliable delivery below explains.
 
 | Field | Type | Meaning |
-|------------------|-----------|---------------------------------------------------------------|
+|--------------------|------------|--------------------------------------------------------------------|
 | `type` | string | `BookingConfirmed`. |
 | `bookingId` | UUID | The Booking. Consumers drop a second message with the same Booking id. |
 | `eventId` | UUID | The Event the Venue is booked for. |
@@ -47,7 +47,7 @@ Channel
 :   The Places topic.
 
 Producer
-:   Places, from `cancelBooking`, `cancelVenueBooking`, `handleEventCancelled`, and `requestBooking` for the Booking a Rebooking replaces.
+:   Places, from `cancelBooking`, `cancelVenueBooking` or `handleEventCancelled`. For a Rebooking, `requestBooking` publishes it for the Booking being replaced.
 
 Consumers
 :   Events (G2), via its durable queue `g2.event-service.booking-cancelled`, which matches the message to its Event by `bookingId` and ignores it when `cancelledBy` is `events`; when the Venue Manager cancelled, this message is the only way Events learns that its Event no longer has the Venue (L15). Billing (G3), via its durable queue `g3.billing.BookingCancelled`, which cancels the Booking's bill if the Promoter hasn't paid it yet.

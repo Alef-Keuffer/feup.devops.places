@@ -4,7 +4,7 @@ Places validates the user's signed token itself and checks the user's role (ADR-
 
 ## Authentication
 
-Users (G4) registers users and issues JWTs signed with RS256; the public keys are at `/.well-known/jwks.json`. The token carries the user's UUID in `sub`, the issuer in `iss`, the audience `dcn-event-platform` in `aud`, an expiry in `exp` and the roles in `roles`, either as a comma-separated string (G4's format) or an array (`src/auth/index.ts`), as Richardson describes JWTs [@richardson2019, sec. 11.1.2]^["JWT is standard way to securely represent claims, such as user identity and roles, between two parties." (p. 356)]. A new user is a `client`, and an `admin` assigns other roles through G4's `PATCH /users/:id/roles`. The user sends `Authorization: Bearer <jwt>`, and Places never sees a password.
+Users (G4) registers users and issues JWTs signed with RS256. It publishes the public keys at `/.well-known/jwks.json`. The token carries the user's UUID in `sub`, the issuer in `iss`, the audience `dcn-event-platform` in `aud`, an expiry in `exp` and the roles in `roles`, either as a comma-separated string (G4's format) or an array (`src/auth/index.ts`), as Richardson describes JWTs [@richardson2019, sec. 11.1.2]^["JWT is standard way to securely represent claims, such as user identity and roles, between two parties." (p. 356)]. A new user is a `client`, and an `admin` assigns other roles through G4's `PATCH /users/:id/roles`. The user sends `Authorization: Bearer <jwt>`, and Places never sees a password.
 
 ## Where tokens are validated
 
@@ -12,19 +12,21 @@ Both the Gateway and Places validate (ADR-0011). The Gateway is G4's. G4 tells u
 
 We validate in Places as well, as Richardson's Access token pattern has each service do [@richardson2019, sec. 11.1.2]^["A service invoked by the API gateway needs to know the principal making the request. It must also verify that the request has been authenticated." (p. 354); "The service uses the token to validate the request and obtain information about the principal." (p. 354)], because G4's Gateway reaches Places over the public internet, with no private link. If Places trusted headers, anyone who found its address could skip the Gateway and claim any identity. Verifying a signature needs only G4's public key, so we share no secret with G4.
 
+\Needspace{30\baselineskip}
+
 ## Roles and permissions
 
-The roles are `client`, `promoter`, `venue-manager` and `admin`. Places checks the role itself and, for the operations on one Venue, that the caller is that Venue's Venue Manager, because only Places knows who submitted each Venue [@richardson2019, sec. 11.1.2]^["A service can implement role-based authorization for URLs and for service methods. It can also implement ACLs to manage access to aggregates." (p. 356); "It’s generally not practical for the API gateway to implement ACLs that control access to individual domain objects, because that requires detailed knowledge of a service’s domain logic." (p. 356)]. Table \ref{tab:roles} follows the code (`src/venues/routes.ts`, `src/bookings/routes.ts`, `src/bookings/venue-routes.ts`) and `openapi.yaml`.
+The roles are `client`, `promoter`, `venue-manager` and `admin`. Places checks the role itself and, for the operations on one Venue, that the caller is that Venue's Venue Manager, because only Places knows who submitted each Venue [@richardson2019, sec. 11.1.2]^["A service can implement role-based authorization for URLs and for service methods. It can also implement ACLs to manage access to aggregates." (p. 356); "It’s generally not practical for the API gateway to implement ACLs that control access to individual domain objects, because that requires detailed knowledge of a service’s domain logic." (p. 356)]. Table \ref{tab:endpoints} maps each operation to its REST endpoint. Table \ref{tab:roles} follows the code (`src/venues/routes.ts`, `src/bookings/routes.ts`, `src/bookings/venue-routes.ts`) and `openapi.yaml`.
 
-| Operation | Endpoint | Allowed | Otherwise |
-|-----------------------|-------------------------------------------------|-----------------------------------------|------------|
-| `searchVenues` | `GET /venues` | Any user with a valid token, or Events (internal listener) | `401` |
-| `getVenue` | `GET /venues/{venueId}` | Any user with a valid token, Events, Tickets | `401` |
-| `checkAvailability` | `GET /venues/{venueId}/availability` | Any user with a valid token | `401`; `403` for a service |
-| `submitVenue` | `POST /venues` | Role `venue-manager` | `401`; `403` for another role or a service |
-| `updateVenue`, `deleteVenue`, `unlistVenue`, `relistVenue` | `PATCH`, `DELETE /venues/{venueId}`, `POST .../unlist`, `POST .../relist` | Role `venue-manager`, and `sub` equals the Venue's `venueManagerId` | `401`; `403` for another role, another manager or a service; `404` for no such Venue |
-| `listVenueBookings`, `cancelVenueBooking` | `GET /venues/{venueId}/bookings`, `DELETE /venues/{venueId}/bookings/{bookingId}` | Same as the row above | Same |
-| `requestBooking`, `findEventBooking`, `cancelBooking` | `POST /bookings`, `GET /bookings?eventId=`, `DELETE /bookings/{bookingId}` | Events only (`X-Service-Name: events`), internal listener only | `404` on the public listener; `401` or `403` on the internal one |
+| Operation | Allowed | Otherwise |
+|----------------------------|------------------------------------|------------------------------------|
+| `searchVenues` | Any user with a valid token, or Events (internal listener) | `401` |
+| `getVenue` | Any user with a valid token, Events, Tickets | `401` |
+| `checkAvailability` | Any user with a valid token | `401`; `403` for a service |
+| `submitVenue` | Role `venue-manager` | `401`; `403` for another role or a service |
+| `updateVenue`, `deleteVenue`, `unlistVenue`, `relistVenue` | Role `venue-manager`, and `sub` equals the Venue's `venueManagerId` | `401`; `403` for another role, another manager or a service; `404` for no such Venue |
+| `listVenueBookings`, `cancelVenueBooking` | Same as the row above | Same |
+| `requestBooking`, `findEventBooking`, `cancelBooking` | Events only (`X-Service-Name: events`), internal listener only | `404` on the public listener; `401` or `403` on the internal one |
 
 : Who may call which operation. \label{tab:roles}
 
@@ -57,10 +59,12 @@ G2 will give us advance notice of changes to its auto-assigned address. G3 has y
 - **G2 forwarding the Promoter's JWT on `/bookings*`** (as G2 does towards Tickets; ADR-0011, decision 4). Rejected: validating a user token on `/bookings*` would replace the service rule ("`events` may call `/bookings*`") with per-user rules on Bookings, reopening ADR-0011 decision 2, and G3 Ticketing has no user token when it calls `GET /venues/{venueId}`.
 - **Ownership only, no role.** Rejected: A5 and I3 need roles, and Places could not return a `403` for one.
 
+\Needspace{42\baselineskip}
+
 ## Threats and mitigations
 
 | Threat | Mitigation | Left over |
-|--------------------------------|--------------------------------------------|---------------------------------|
+|----------------------------|--------------------------------------------|----------------------------|
 | Forged or altered token | Signature checked against G4's key, RS256 only, so `alg: none` and HS256 are refused (`src/auth/index.ts`) | None known |
 | Expired token, or another audience or issuer | `exp`, `iss`, `aud` checked; `401` | A stolen token can be replayed until `exp` |
 | Gateway bypass with forged `X-User-Id` or `X-User-Roles` | The headers are never read | None |
@@ -86,6 +90,6 @@ In local development (`docker-compose.yml`), Nginx binds `:8081` alongside Postg
 3. `POST /venues` with the `client` token answers `403`.
 4. `POST /venues` with the `venue-manager` token and a valid body answers `201`.
 5. `PATCH /venues/{id}` with a second `venue-manager` token answers `403`, and with the Venue's own token `204`.
-6. `POST localhost:8080/bookings` with `X-Service-Name: events` answers `404`, `GET localhost:8080/venues` with that header answers `401`, and `localhost:8080/metrics` answers `404`; the same booking on `localhost:8081` answers `201`.
+6. With the `X-Service-Name: events` header, `POST localhost:8080/bookings` answers `404` and `GET localhost:8080/venues` answers `401`. The metrics endpoint at `localhost:8080/metrics` answers `404`. The same booking on `localhost:8081` answers `201`.
 
 The steps above were run against the Compose system with tokens signed by us and `JWT_PUBLIC_KEY_PEM` set to our public key. For the demo, the tokens come from G4's Users service: we register the accounts, and G4 gives them `venue-manager`, since only an `admin` can change roles. The automated tests sign real RS256 tokens with a generated key and cover the `401`, `403` and success paths without turning verification off (`tests/auth.test.ts`, `tests/venues.test.ts`).
