@@ -10,9 +10,21 @@ const repo = fileURLToPath(new URL('..', import.meta.url));
 const isolatedEnv = { PATH: process.env.PATH ?? '', HOME: process.env.HOME ?? '' };
 
 interface ComposeService {
+  command?: string[];
   ports?: { published?: string; target: number; host_ip?: string }[];
   environment?: Record<string, string | null>;
   depends_on?: Record<string, unknown>;
+}
+
+// The Caddyfile needs every host and the observability login. The password is a throwaway, hashed at test time.
+const testPassword = 'test-only';
+async function caddyEnv(observabilityHost = 'observability.localhost') {
+  const { stdout } = await exec('docker', ['run', '--rm', 'caddy:2.10-alpine', 'caddy', 'hash-password', '--plaintext', testPassword]);
+  return [
+    '-e', 'PUBLIC_HOST=public.localhost', '-e', 'INTERNAL_HOST=internal.localhost',
+    '-e', `OBSERVABILITY_HOST=${observabilityHost}`, '-e', 'OBSERVABILITY_USER=grader',
+    '-e', `OBSERVABILITY_PASSWORD_HASH=${stdout.trim()}`,
+  ];
 }
 
 async function prodConfig() {
@@ -31,9 +43,12 @@ describe('production Compose stack', () => {
     config = await prodConfig();
   }, 60_000);
 
-  it('runs exactly PostgreSQL, two Places replicas, Nginx and Caddy', () => {
+  // ADR-0014 decision 1: the observability stack runs in production; the broker stays local-only.
+  it('runs PostgreSQL, two Places replicas, Nginx, Caddy and the observability stack, but no broker', () => {
     const { services } = config;
-    expect(Object.keys(services).sort()).toEqual(['caddy', 'nginx', 'places-1', 'places-2', 'postgres']);
+    expect(Object.keys(services).sort()).toEqual([
+      'caddy', 'grafana', 'loki', 'nginx', 'places-1', 'places-2', 'postgres', 'prometheus', 'tempo',
+    ]);
   });
 
   it('reads only variables that .env.example lists', () => {
@@ -43,7 +58,7 @@ describe('production Compose stack', () => {
 
   it('publishes only Caddy, so nothing bypasses the internal allowlist', () => {
     const { services } = config;
-    for (const name of ['postgres', 'nginx', 'places-1', 'places-2']) {
+    for (const name of ['postgres', 'nginx', 'places-1', 'places-2', 'prometheus', 'loki', 'tempo', 'grafana']) {
       expect(services[name]?.ports ?? []).toEqual([]);
     }
     expect((services.caddy?.ports ?? []).map((p) => p.target).sort()).toEqual([443, 80]);
@@ -56,16 +71,32 @@ describe('production Compose stack', () => {
     expect((services.caddy?.ports ?? []).map((p) => p.host_ip)).toEqual(['0.0.0.0', '0.0.0.0']);
   });
 
-  it('points the replicas at the external broker and drops the local observability endpoints', () => {
+  it('points the replicas at the external broker and ships their logs to Loki and traces to Tempo', () => {
     const { services } = config;
     for (const name of ['places-1', 'places-2']) {
       const service = services[name];
-      expect(Object.keys(service?.depends_on ?? {})).toEqual(['postgres']);
+      expect(Object.keys(service?.depends_on ?? {}).sort()).toEqual(['loki', 'postgres', 'tempo']);
       expect(service?.environment?.RABBITMQ_URL).toMatch(/^amqps:\/\/g5-places:/);
       expect(service?.environment?.REVIEWS_URL).toBe('https://reviews-service-fhmv.onrender.com');
-      expect(service?.environment?.LOKI_URL ?? '').toBe('');
-      expect(service?.environment?.OTEL_EXPORTER_OTLP_ENDPOINT ?? '').toBe('');
+      expect(service?.environment?.LOKI_URL).toBe('http://loki:3100');
+      expect(service?.environment?.OTEL_EXPORTER_OTLP_ENDPOINT).toBe('http://tempo:4318');
     }
+  });
+
+  // ADR-0014 decision 2: Caddy gates the observability host; Prometheus serves its UI under /prometheus/.
+  it('serves the Prometheus UI under /prometheus/ on the observability host', () => {
+    const { services } = config;
+    expect(services.prometheus?.command).toContain('--web.external-url=https://observability.16-170-80-134.sslip.io/prometheus/');
+    expect(services.prometheus?.command).toContain('--web.route-prefix=/');
+    expect(services.prometheus?.command).toContain('--config.file=/etc/prometheus/prometheus.yml');
+  });
+
+  it('gives Caddy the observability host and the gate credentials from .env', () => {
+    const { services } = config;
+    expect(services.caddy?.environment?.OBSERVABILITY_HOST).toBe('observability.16-170-80-134.sslip.io');
+    expect(services.caddy?.environment?.OBSERVABILITY_USER).toBeTruthy();
+    expect(services.caddy?.environment?.OBSERVABILITY_PASSWORD_HASH).toBeTruthy();
+    expect(services.grafana?.environment?.GF_SERVER_ROOT_URL).toBe('https://observability.16-170-80-134.sslip.io/');
   });
 
   it('records the provisioned EC2 sslip.io public and internal hosts in .env.example', () => {
@@ -108,8 +139,7 @@ describe('Caddy production hosts', () => {
     try {
       await run(['run', '-d', '--name', `${id}-nginx`, '--network', id, '--network-alias', 'nginx', 'caddy:2.10-alpine', 'sh', '-c', stub]);
       await run([
-        'run', '-d', '--name', `${id}-caddy`, '--network', id, '--ip', '51.21.190.200',
-        '-e', 'PUBLIC_HOST=public.localhost', '-e', 'INTERNAL_HOST=internal.localhost',
+        'run', '-d', '--name', `${id}-caddy`, '--network', id, '--ip', '51.21.190.200', ...(await caddyEnv()),
         '-v', `${repo}Caddyfile:/etc/caddy/Caddyfile:ro`, 'caddy:2.10-alpine',
       ]);
       await run(['network', 'connect', '--ip', '13.53.98.200', g3Net, `${id}-caddy`]);
@@ -127,6 +157,52 @@ describe('Caddy production hosts', () => {
     } finally {
       await run(['rm', '-f', `${id}-caddy`, `${id}-nginx`]).catch(() => undefined);
       await run(['network', 'rm', id, g3Net]).catch(() => undefined);
+    }
+  }, 120_000);
+});
+
+// ADR-0014 decision 2: one Caddy login gates Grafana (/) and the Prometheus UI (/prometheus/).
+// A stand-in container answers as both upstreams and echoes the path and Authorization header it got.
+describe('Caddy observability host', () => {
+  const run = (args: string[]) => exec('docker', args, { cwd: repo });
+  const id = `places-caddy-obs-test-${process.pid}`;
+  const host = 'observability.localhost';
+  const curl = async (path: string, ...auth: string[]) => {
+    const { stdout } = await run([
+      'run', '--rm', '--network', id, 'curlimages/curl:8.11.1',
+      '-sk', ...auth, '--resolve', `${host}:443:172.30.99.200`, '-w', ' %{http_code}', `https://${host}${path}`,
+    ]);
+    return stdout;
+  };
+
+  it('answers 401 without the login, and with it reaches Grafana at / and Prometheus at /prometheus/', async () => {
+    const stub =
+      'printf ":3000 {\\n respond \\"grafana {path} auth={header.Authorization}\\"\\n}\\n:9090 {\\n respond \\"prometheus {path}\\"\\n}\\n" > /tmp/C && caddy run --adapter caddyfile --config /tmp/C';
+    await run(['network', 'create', '--subnet', '172.30.99.0/24', id]);
+    try {
+      await run([
+        'run', '-d', '--name', `${id}-upstream`, '--network', id,
+        '--network-alias', 'grafana', '--network-alias', 'prometheus', 'caddy:2.10-alpine', 'sh', '-c', stub,
+      ]);
+      await run([
+        'run', '-d', '--name', `${id}-caddy`, '--network', id, '--ip', '172.30.99.200', ...(await caddyEnv(host)),
+        '-v', `${repo}Caddyfile:/etc/caddy/Caddyfile:ro`, 'caddy:2.10-alpine',
+      ]);
+      const login = ['-u', `grader:${testPassword}`];
+      let first = '';
+      for (let i = 0; i < 30 && !first.endsWith('200'); i++) {
+        first = await curl('/', ...login).catch(() => '');
+        if (!first.endsWith('200')) await new Promise((r) => setTimeout(r, 500));
+      }
+      // Grafana must not see the gate's Basic header, or it tries it as a Grafana login and refuses the request.
+      expect(first).toBe('grafana / auth= 200');
+      expect(await curl('/prometheus/targets', ...login)).toBe('prometheus /targets 200');
+      expect(await curl('/')).toMatch(/ 401$/);
+      expect(await curl('/prometheus/')).toMatch(/ 401$/);
+      expect(await curl('/', '-u', 'grader:wrong')).toMatch(/ 401$/);
+    } finally {
+      await run(['rm', '-f', `${id}-caddy`, `${id}-upstream`]).catch(() => undefined);
+      await run(['network', 'rm', id]).catch(() => undefined);
     }
   }, 120_000);
 });

@@ -7,6 +7,7 @@
 # Production EC2 host (eu-north-1, Elastic IP 16.170.80.134):
 #   - Public host:   https://places.16-170-80-134.sslip.io (G4 AWS Gateway g5Url)
 #   - Internal host: https://places-internal.16-170-80-134.sslip.io (G2 and G3 EC2 allowlist)
+#   - Observability host: https://observability.16-170-80-134.sslip.io (one Caddy login, ADR-0014)
 #
 # On the host, it fetches tags in the checkout at $DEPLOY_DIR (default: ~/feup.devops.places),
 # checks out <tag> detached, and runs
@@ -18,7 +19,8 @@
 #   - git, Docker and the Compose plugin (v2.24 or later, for `!reset` and `!override`);
 #   - a clone of this repository at $DEPLOY_DIR;
 #   - $DEPLOY_DIR/.env with the production values of every variable in .env.example,
-#     including PROD_RABBITMQ_URL, PROD_REVIEWS_URL, PUBLIC_HOST and INTERNAL_HOST (never committed);
+#     including PROD_RABBITMQ_URL, PROD_REVIEWS_URL, PUBLIC_HOST, INTERNAL_HOST, OBSERVABILITY_HOST,
+#     OBSERVABILITY_USER, OBSERVABILITY_PASSWORD_HASH and GRAFANA_ADMIN_PASSWORD (never committed);
 #   - inbound TCP 80 and 443 open, so Caddy can obtain certificates and serve both hosts.
 set -euo pipefail
 

@@ -1,6 +1,6 @@
 # Observability patterns
 
-An operator of Places asks two questions: is it healthy now (how many requests, how many fail, how slow), and why did one request or message go wrong. Metrics answer the first (O1) and log aggregation with a correlation id answers the second (O2). Prometheus, Loki, Tempo and Grafana are services of `docker-compose.yml`, and Grafana loads its data sources and dashboard from `observability/grafana/`, so nothing is set up by hand.
+An operator of Places asks two questions: is it healthy now (how many requests, how many fail, how slow), and why did one request or message go wrong. Metrics answer the first (O1) and log aggregation with a correlation id answers the second (O2). Prometheus, Loki, Tempo and Grafana are services of `docker-compose.yml`, and Grafana loads its data sources and dashboard from `observability/grafana/`, so nothing is set up by hand. The same services and configuration run on the local stack and in production, where they observe the deployed replicas (ADR-0014). In production, one Caddy login gates Grafana and the Prometheus UI on the observability host (Section \ref{production-topology-two-hosts-and-ip-allowlist}).
 
 ## O1: application metrics and dashboard
 
