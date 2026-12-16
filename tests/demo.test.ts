@@ -254,9 +254,36 @@ async function fakePlaces(opts: { unknownVenueStatus?: number } = {}): Promise<F
   };
 }
 
+// The run the report cites for I7 (Sec. continuous-integration): its test job failed on an assertion.
+const GATE_RUN = '49141166944';
+const MAIN_SHA = '843313450f38ce5f603cb4dcb6b588222387f18a';
+
+// Shaped like `gh run view --json conclusion,jobs` of the real run (steps trimmed to the failing one).
+const gateRun = (testsFailed: boolean) =>
+  JSON.stringify({
+    conclusion: 'failure',
+    jobs: [
+      { name: 'Secret Scan (gitleaks)', conclusion: 'success', steps: [] },
+      { name: 'Typecheck & OpenAPI Lint', conclusion: testsFailed ? 'success' : 'failure', steps: [] },
+      { name: 'Docker Build', conclusion: 'success', steps: [] },
+      {
+        name: 'Tests & Coverage (Postgres 17)',
+        conclusion: testsFailed ? 'failure' : 'success',
+        steps: [
+          {
+            name: 'Run unit and integration tests with >= 50% coverage gate',
+            conclusion: testsFailed ? 'failure' : 'success',
+          },
+        ],
+      },
+    ],
+  });
+
 /**
  * Fake `docker`, `gh` and `gitleaks` on PATH: each logs its arguments to `log`. `gitleaks` exits with
- * `leaks` (1 means it found a secret).
+ * `leaks` (1 means it found a secret). `gh` answers like the real repository: main's latest commit has
+ * green run 901, a newer failed run 903 failed only lint, and GATE_RUN failed a test. FAKE_MAIN
+ * (none, running, red) and FAKE_GATE (missing, lint, nolog) change that.
  */
 function fakeTools(leaks = 0): { env: Record<string, string>; log: string } {
   const dir = mkdtempSync(join(tmpdir(), 'demo-tools-'));
@@ -267,29 +294,34 @@ function fakeTools(leaks = 0): { env: Record<string, string>; log: string } {
     writeFileSync(join(dir, name), `#!/bin/sh\necho "${name} $*" >> '${log}'\n${body}\n`);
     chmodSync(join(dir, name), 0o755);
   };
+  writeFileSync(join(dir, 'gate.json'), gateRun(true));
+  writeFileSync(join(dir, 'gate-lint.json'), gateRun(false));
+  // The real run's Tests line: gh prints vitest's colour codes with a literal ^[ for the escape.
+  writeFileSync(
+    join(dir, 'gate.log'),
+    'Tests & Coverage (Postgres 17)\tRun unit and integration tests\t^[[2m      Tests ^[[22m ^[[1m^[[31m1 failed^[[39m^[[22m^[[2m | ^[[22m^[[1m^[[32m383 passed^[[39m^[[22m^[[90m (384)^[[39m\n',
+  );
+  writeFileSync(join(dir, 'other.log'), 'Tests & Coverage (Postgres 17)\tRun npm ci\tnpm ERR! network timeout\n');
   tool('docker', 'exit 0');
   tool(
     'gh',
     `case "$*" in
-  "api repos/:owner/:repo/commits/main"*) echo "\${FAKE_MAIN_SHA:-sha-main}" ;;
-  "run list"*"--branch main"*)
-    if [ -n "$FAKE_MAIN_MISSING" ]; then
-      true
-    elif [ -n "$FAKE_MAIN_STALE" ]; then
-      echo "900 success sha-old"
-    elif [ -n "$FAKE_MAIN_RED" ]; then
-      echo "901 failure \${FAKE_MAIN_SHA:-sha-main}"
-    else
-      echo "901 success \${FAKE_MAIN_SHA:-sha-main}"
-    fi
-    ;;
-  "run list"*) echo "901 success \${FAKE_MAIN_SHA:-sha-main}" ;;
-  "run view "*"--json"*)
-    case "$3" in
-      "\${FAKE_NONQUALIFYING_RUN:-903}") ;;
-      *) echo "Run unit and integration tests with >= 50% coverage gate" ;;
-    esac
-    ;;
+  "api repos/{owner}/{repo}/commits/main"*) echo ${MAIN_SHA} ;;
+  "run list"*"--commit ${MAIN_SHA}"*)
+    case "$FAKE_MAIN" in
+      none) echo '[]' ;;
+      running) echo '[{"databaseId":901,"status":"in_progress","conclusion":""}]' ;;
+      red) echo '[{"databaseId":901,"status":"completed","conclusion":"failure"}]' ;;
+      *) echo '[{"databaseId":901,"status":"completed","conclusion":"success"}]' ;;
+    esac ;;
+  "run list"*"--status failure"*) echo '[{"databaseId":903}]' ;;
+  "run view ${GATE_RUN} --json"*)
+    case "$FAKE_GATE" in
+      missing) echo 'HTTP 404: Not Found' >&2; exit 1 ;;
+      lint) cat '${dir}/gate-lint.json' ;;
+      *) cat '${dir}/gate.json' ;;
+    esac ;;
+  "run view ${GATE_RUN} --log-failed"*) if [ "$FAKE_GATE" = nolog ]; then cat '${dir}/other.log'; else cat '${dir}/gate.log'; fi ;;
   "run view"*) echo "run $3: ci.yml" ;;
   "issue list"*) echo "57 OPEN Grilling Session 3" ;;
   "pr list"*) echo "147 feat/issue-129-demo-framework MERGED" ;;
@@ -384,50 +416,45 @@ describe('demo.sh local checks', () => {
     expect(places.calls.slice(publish)).toContain('internal GET /bookings events');
   });
 
-  it('ci shows the CI runs, the secret scan, the issues and the merged pull requests', async () => {
+  it('ci opens the green run of main\'s latest commit and the verified failed-gate run, not a newer unrelated failure', async () => {
     const places = await fakePlaces();
     const tools = fakeTools();
     const { code, stdout } = await demo(['ci'], { ...places.env, ...tools.env });
     expect(code).toBe(0);
     expect(stdout).toContain('PASS ci');
+    expect(stdout).toContain(`green: CI run 901 for main's latest commit ${MAIN_SHA}`);
+    expect(stdout).toContain(`failed gate: CI run ${GATE_RUN}`);
     const log = readFileSync(tools.log, 'utf8');
     expect(log).toContain('gh run view 901');
-    expect(log).toContain('gh run view 49141166944');
+    expect(log).toContain(`gh run view ${GATE_RUN}`);
+    expect(log).not.toContain('gh run view 903');
     expect(log).toContain('gitleaks git');
     expect(log).toMatch(/gh issue list/);
     expect(log).toMatch(/gh pr list --state merged/);
   });
 
-  it('ci fails when the latest run on main is not green', async () => {
+  it.each([
+    ['none', `no CI run for main's latest commit ${MAIN_SHA}`],
+    ['running', `CI run 901 for main's latest commit ${MAIN_SHA} is not green: in_progress`],
+    ['red', `CI run 901 for main's latest commit ${MAIN_SHA} is not green: completed failure`],
+  ])('ci fails when main\'s latest commit has a %s run', async (main, message) => {
     const places = await fakePlaces();
     const tools = fakeTools();
-    const { code, stderr } = await demo(['ci'], { ...places.env, ...tools.env, FAKE_MAIN_RED: '1' });
+    const { code, stderr } = await demo(['ci'], { ...places.env, ...tools.env, FAKE_MAIN: main });
     expect(code).not.toBe(0);
-    expect(stderr).toContain('not green');
+    expect(stderr).toContain(message);
   });
 
-  it('ci fails when the latest main SHA has no matching CI run or is stale', async () => {
+  it.each([
+    [{ FAKE_GATE: 'missing' }, `failed-gate run ${GATE_RUN} is missing`],
+    [{ FAKE_GATE: 'lint' }, `failed-gate run ${GATE_RUN} does not qualify: its test step did not fail`],
+    [{ FAKE_GATE: 'nolog' }, `failed-gate run ${GATE_RUN} does not qualify: its log shows no failing test`],
+  ])('ci fails when the failed-gate evidence is not there (%o)', async (env, message) => {
     const places = await fakePlaces();
     const tools = fakeTools();
-    const missing = await demo(['ci'], { ...places.env, ...tools.env, FAKE_MAIN_MISSING: '1' });
-    expect(missing.code).not.toBe(0);
-    expect(missing.stderr).toContain('missing');
-
-    const stale = await demo(['ci'], { ...places.env, ...tools.env, FAKE_MAIN_STALE: '1' });
-    expect(stale.code).not.toBe(0);
-    expect(stale.stderr).toContain('stale');
-  });
-
-  it('ci rejects an unrelated failed run that is not a test or coverage gate failure', async () => {
-    const places = await fakePlaces();
-    const tools = fakeTools();
-    const { code, stderr } = await demo(['ci'], {
-      ...places.env,
-      ...tools.env,
-      DEMO_CI_FAILED_RUN_ID: '903',
-    });
+    const { code, stderr } = await demo(['ci'], { ...places.env, ...tools.env, ...env });
     expect(code).not.toBe(0);
-    expect(stderr).toContain('nonqualifying');
+    expect(stderr).toContain(message);
   });
 
   it('ci fails when the secret scan finds a leak', async () => {
