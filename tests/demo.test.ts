@@ -317,7 +317,15 @@ describe('demo.sh local checks', () => {
     const docker = readFileSync(tools.log, 'utf8').trim().split('\n');
     const compose = `docker compose -f ${join(import.meta.dirname, '..', 'docker-compose.yml')}`;
     expect(docker).toEqual([`${compose} down`, `${compose} up -d --wait`]);
-    expect(places.calls.at(-1)).toBe(`internal GET /venues/${VENUE_ID} events`);
+    // The same Venue is read on both sides of the restart, so the presenter can point at one id twice.
+    const read = `GET ${places.env.DEMO_LOCAL_INTERNAL_URL}/venues/${VENUE_ID} -> 200`;
+    const lines = stdout.split('\n').map((line) => line.trim());
+    expect(lines.filter((line) => line === read || line.startsWith('docker compose'))).toEqual([
+      read,
+      'docker compose down',
+      'docker compose up -d --wait',
+      read,
+    ]);
   });
 
   it('openapi passes when the statuses are the ones openapi.yaml lists', async () => {

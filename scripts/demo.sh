@@ -681,9 +681,14 @@ step_ops() {
 }
 
 # I5: run from a fresh clone started with a single `docker compose up`; down and up keep the data.
+# `down` without -v removes the containers and keeps the named volumes, so the same Venue id is read twice.
 step_compose() {
   submit_venue
-  { compose down && compose up -d --wait; } || die "docker compose down/up failed"
+  expect GET "$LOCAL_INTERNAL_URL/venues/$VENUE_ID" 200 "\"id\":\"$VENUE_ID\"" -H 'x-service-name: events'
+  echo '  docker compose down'
+  compose down || die "docker compose down failed"
+  echo '  docker compose up -d --wait'
+  compose up -d --wait || die "docker compose up failed"
   until_true 30 'Places to answer again' curl -s -o /dev/null --max-time 2 "$LOCAL_INTERNAL_URL/health/live"
   expect GET "$LOCAL_INTERNAL_URL/venues/$VENUE_ID" 200 "\"id\":\"$VENUE_ID\"" -H 'x-service-name: events'
 }
