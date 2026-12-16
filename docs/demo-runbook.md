@@ -38,6 +38,7 @@ Time spent fixing setup counts against the 20-minute slot (`docs/project-grading
   - G4 AWS Gateway (`https://lo3ybtubmd.execute-api.eu-north-1.amazonaws.com`) routes `/venues` to our public host.
   - G1 Reviews (`https://reviews-service-fhmv.onrender.com/api/v1/ratings/venues`) answers `200` (warm up Render free tier before the slot).
   - Observability host (`OBSERVABILITY_HOST`): `https://observability.16-170-80-134.sslip.io` answers `401` on `/` and `/prometheus/` without the login. With it, `/` opens Grafana as a Viewer and `/prometheus/targets` shows `places-1` and `places-2` up.
+  - Shared Overview: <https://observability.16-170-80-134.sslip.io/public-dashboards/2398b82aba1cd004e8066e3d955395d3> opens the Overview with live data and no login prompt, in a private window.
 
 - [ ] Confirm G2 can still reach Places from its production EC2. Ask G2 to run the following check there and confirm `200`. From a machine outside the allowlist, the same request must return `403`.
 
@@ -74,6 +75,23 @@ Run this once, before the first deploy that includes the observability host. Cad
 6. Run the observability host checks in the list above, and the public and internal host checks.
 
 Grafana stores its admin password in its volume on first start, so changing `GRAFANA_ADMIN_PASSWORD` later has no effect. To change it afterwards, run `docker compose exec grafana grafana cli admin reset-admin-password '<new password>'` on the host.
+
+### Sharing the Overview (ADR-0014 decision 3)
+
+Run this once, after the observability host is up. Grafana keeps shared dashboards in its volume, so run it again only if that volume is removed.
+
+1. On the host, in `~/feup.devops.places`, make the Overview a shared dashboard. The script runs inside the Grafana container with the admin login from `.env`, and prints the public URL:
+
+   ```sh
+   docker compose -f docker-compose.yml -f docker-compose.prod.yml exec -T grafana sh -s < scripts/share-overview.sh
+   ```
+
+2. Check that it printed <https://observability.16-170-80-134.sslip.io/public-dashboards/2398b82aba1cd004e8066e3d955395d3>. The access token is fixed in `scripts/share-overview.sh`, so the URL never changes. The grader panel and the report link to this URL.
+3. Open the URL in a private window. The Overview shows live data, and the browser asks for no login. `https://observability.16-170-80-134.sslip.io/` still answers `401`.
+
+Caddy serves only the shared dashboard's page, Grafana's static assets, the shared query API (`/api/public/*`) and app plugin settings without the login. A shared dashboard runs only the queries stored on the Overview. Only `https://alef-keuffer.github.io` may frame the shared page. The rest of Grafana keeps Grafana's `X-Frame-Options: deny`.
+
+If the script fails with Grafana's `Dashboard is already public` message, the Overview is shared under another token or paused. Open the Overview in Grafana as the admin, open **Share → Share externally**, revoke the shared dashboard, and run step 1 again.
 
 ### 2. Local stack (`local`) — start T-30 min
 
