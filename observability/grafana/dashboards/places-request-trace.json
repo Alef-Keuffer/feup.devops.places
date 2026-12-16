@@ -109,7 +109,7 @@
         "type": "tempo",
         "uid": "tempo"
       },
-      "description": "The spans of the selected trace.",
+      "description": "The spans of the trace named by var-trace_id. A link with var-trace_id draws them on load; otherwise click a Trace ID in O2 · Matching traces.",
       "gridPos": {
         "h": 18,
         "w": 12,
@@ -128,7 +128,7 @@
           "refId": "A"
         }
       ],
-      "title": "O2 · Trace",
+      "title": "O2 · Trace · click a trace ID in O2 · Matching traces",
       "type": "traces"
     }
   ],
@@ -163,20 +163,21 @@
       {
         "current": {
           "selected": false,
-          "text": "",
-          "value": ""
+          "text": "{ false }",
+          "value": "{ false }"
         },
         "hide": 2,
         "name": "trace_id",
         "options": [
           {
             "selected": true,
-            "text": "",
-            "value": ""
+            "text": "{ false }",
+            "value": "{ false }"
           }
         ],
-        "query": "",
-        "type": "textbox"
+        "query": "{ false }",
+        "type": "textbox",
+        "description": "Set by a click on a Trace ID, or by var-trace_id in the URL. The default is a TraceQL search that matches nothing: Grafana fails an empty trace ID lookup with a red error."
       }
     ]
   },

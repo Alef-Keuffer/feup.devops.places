@@ -150,7 +150,7 @@ describe('E.3 container, Compose, observability, and secrets configuration', () 
     type Target = { expr?: string; query?: string; queryType?: string; datasource: { uid: string } };
     const dashboard = JSON.parse(fromRepo('observability/grafana/dashboards/places-request-trace.json')) as {
       uid: string;
-      templating: { list: Array<{ name: string; type: string; hide: number }> };
+      templating: { list: Array<{ name: string; type: string; hide: number; query: string; current: { value: string } }> };
       panels: Array<{
         title: string;
         type: string;
@@ -177,10 +177,18 @@ describe('E.3 container, Compose, observability, and secrets configuration', () 
     expect(links.map((l) => l.url)).toContainEqual(
       expect.stringMatching(/^\/d\/places-request-trace\?var-correlation_id=\$\{correlation_id\}&var-trace_id=\$\{__value\.raw\}/),
     );
-    expect(panel('O2 · Trace')).toMatchObject({
-      type: 'traces',
+    const trace = dashboard.panels.find((p) => p.type === 'traces');
+    expect(trace).toMatchObject({
       targets: [{ datasource: { uid: 'tempo' }, queryType: 'traceql', query: '$trace_id' }],
     });
+    // With var-trace_id in the URL the spans draw on load; without it the title says what to click.
+    expect(trace!.title).toMatch(/^O2 · Trace · .*click a trace ID in O2 · Matching traces/i);
+    // Grafana's Tempo backend fails an empty trace ID lookup with a red "trace id is required", and a
+    // hex-only value is looked up as an ID, so the default is a TraceQL search that matches nothing.
+    const traceId = dashboard.templating.list.find((v) => v.name === 'trace_id');
+    expect(traceId).toMatchObject({ type: 'textbox', hide: 2 });
+    expect(traceId!.query).toMatch(/^\{.*\}$/);
+    expect(traceId!.current.value).toBe(traceId!.query);
   });
 
   it.each(['places-overview.json', 'places-request-trace.json'])('prefixes every %s row and panel title with a rubric ID from the grading rubric', (file) => {
