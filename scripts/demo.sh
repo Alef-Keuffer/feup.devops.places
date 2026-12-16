@@ -760,6 +760,7 @@ g2-event-api Events API (G2)
 g2-event-worker Events worker (G2)
 g3-ticketing Tickets (G3)
 g3-billing Billing (G3)
+g5-places Places (G5, shared)
 FIGURE
   require_stack integrated
 }

@@ -104,12 +104,13 @@ Open Figure 3 in the report PDF on both laptops. Keep it visible beside each ter
 
 | Figure 3 | Stack | Live evidence |
 |---|---|---|
-| Nginx, Places and PostgreSQL | Local | `nginx`, `places-1`, `places-2` and `postgres` running. The shared stack has only one `g5-places`. |
+| Nginx, Places and PostgreSQL | Local | `nginx`, `places-1`, `places-2` and `postgres` running. The shared stack has only one replica. |
 | Gateway and Users (G4) | Integrated | `gateway` and `users` running. The step also checks that the Gateway answers HTTP. |
-| Broker (G4) | Integrated | `broker` running. The `events` and `places` exchanges are channels on that RabbitMQ broker. |
+| Broker (G4) | Integrated | `broker` running. `events` and `places` are durable topic exchanges on that RabbitMQ broker. |
 | Reviews (G1) | Integrated | `g1-reviews` running |
 | Events (G2) | Integrated | `g2-event-api` and `g2-event-worker` running |
 | Tickets and Billing (G3) | Integrated | `g3-ticketing` and `g3-billing` running |
+| Places (G5) | Integrated | `g5-places` running alongside the peers for G3 |
 
 The Promoter and Venue Manager are people. The local `rabbitmq` supports local exercises. Use the shared `broker` row for G4.
 

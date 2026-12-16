@@ -496,14 +496,20 @@ describe('demo.sh diagram (A1)', () => {
 });
 
 describe('demo.sh integrated (G3, A1)', () => {
-  it('rejects a shared configuration that omits the Tickets service even if all configured containers run', async () => {
-    const docker = fakeDocker('gateway running 0\n', 'gateway\n');
+  const running = [
+    'gateway', 'users', 'broker', 'g1-reviews', 'g2-event-api', 'g2-event-worker',
+    'g3-ticketing', 'g3-billing', 'g5-places',
+  ];
+
+  it.each(['g3-ticketing', 'g5-places'])('rejects a shared configuration missing %s', async (missing) => {
+    const configured = running.filter((name) => name !== missing);
+    const docker = fakeDocker(configured.map((name) => `${name} running 0`).join('\n'), configured.join('\n'));
     const { code, stderr } = await demo(['integrated'], {
       ...docker,
       DEMO_INTEGRATED_URL: await fakeListener(404, '{}'),
     });
     expect(code).not.toBe(0);
-    expect(stderr).toMatch(/missing from Compose config:.*g3-ticketing/);
+    expect(stderr).toContain(`missing from Compose config: ${missing}`);
   });
 
   it.each([
@@ -533,10 +539,6 @@ describe('demo.sh integrated (G3, A1)', () => {
   });
 
   it("shows docker compose ps of G4's dcn-integration project and passes when every service runs", async () => {
-    const running = [
-      'gateway', 'users', 'broker', 'g1-reviews', 'g2-event-api', 'g2-event-worker',
-      'g3-ticketing', 'g3-billing', 'g5-places',
-    ];
     const jobs = ['broker-init', 'g1-migrate', 'g2-event-migrate', 'g2-promoter-migrate'];
     const docker = fakeDocker(
       [...running.map((name) => `${name} running 0`), ...jobs.map((name) => `${name} exited 0`)].join('\n'),
