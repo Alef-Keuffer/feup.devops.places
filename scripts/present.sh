@@ -26,9 +26,9 @@ cue() {
     security) echo 'Same venue, three callers. Watch for 401, 403 and 201.' ;;
     event) echo 'Send EventCancelled and check the booking list before and after.' ;;
     r1) echo 'Stop local RabbitMQ. Can we still confirm a booking?' ;;
-    r2) echo 'Kill one local replica under load, then compare a graceful stop.' ;;
-    traffic) echo 'Open Grafana. Watch request rate, errors and p95 latency as traffic arrives.' ;;
-    o2) echo 'Follow one booking from database write to publication in Loki.' ;;
+    r2) echo 'Kill one production replica under load over ssh, then compare a graceful stop.' ;;
+    traffic) echo 'Open production Grafana. Watch request rate, errors and p95 latency as traffic arrives.' ;;
+    o2) echo 'Follow one production request to its log line and its trace.' ;;
     ci) echo 'Show both CI outcomes, scan history for secrets and show the merged work.' ;;
     diagram) echo 'Open Figure 3. Show Nginx, both Places replicas and PostgreSQL on the local stack.' ;;
     data) echo 'Compare a Reviews rating with the copy served by Places.' ;;

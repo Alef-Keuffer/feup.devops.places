@@ -26,7 +26,7 @@ We use Prometheus and Grafana, the class defaults: they run locally from one Com
 
 Limits. Requests rejected before Express matches a route (such as a `401` from authentication middleware or a `404` on an unknown path) carry `route="unmatched"`, while matched routes are normalised by `routeLabel` (`src/metrics.ts`) across both success and error responses. There are no alert rules.
 
-**Demo.** Open the dashboard *Places — HA & Observability Overview* in Grafana. Send successful requests (`curl -H "Authorization: Bearer $TOKEN" localhost:8080/venues`) and watch *O1 · Request Rate (req/s)* rise. Then send failing ones: no header (`401`), `GET /bookings` on the internal listener with `X-Service-Name: tickets` (`403`), and an unknown path (`404`). *O1 · Error Rate (4xx / 5xx)* rises by `4xx`. *O1 · p95 Latency* changes with the load.
+**Demo.** On production, open the dashboard *Places — HA & Observability Overview* on the observability host (`/d/places-overview`). `./scripts/demo.sh traffic` sends requests to the public host `https://places.16-170-80-134.sslip.io`: 30 successful `GET /venues` with a Venue Manager's token, then 10 of each failure. These are no token (`401`), `POST /venues` with a Promoter's token (`403`), and `GET /venues/{venueId}` of no Venue (`404`). *O1 · Request Rate (req/s)* rises, *O1 · Error Rate (4xx / 5xx)* rises by `4xx`, and *O1 · p95 Latency* changes with the load.
 
 ## O2: log aggregation with a correlation id
 
@@ -41,7 +41,9 @@ Alternatives. The health endpoints say whether a replica is up, not why a reques
 
 Limits. Places accepts any `X-Correlation-Id` without a length or character check and stores it in the outbox and the logs; the JSON encoding of the logs stops it forging a log line. If the Gateway does not forward the header, the id starts inside Places. Loki keeps logs until its volume is removed.
 
-**Demo.**
+**Demo.** On production, `./scripts/demo.sh o2` sends `GET /venues` to the public host with `X-Correlation-Id: demo-<time>`. Places answers the id back, and its trace in a `traceresponse` header (W3C Trace Context Level 2: `00-<trace id>-<span id>-<flags>`), set by `correlationIdMiddleware`. The script prints the Request trace link with both ids, `/d/places-request-trace?var-correlation_id=<id>&var-trace_id=<trace id>`, on the observability host. The link carries no credentials: the browser asks for the observability login. The page shows the request's log line and its spans.
+
+On the local stack, a Booking shows the id crossing the outbox:
 
 1. Send a Booking with a chosen id:
 
