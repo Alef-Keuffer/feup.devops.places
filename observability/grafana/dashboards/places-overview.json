@@ -61,7 +61,7 @@
           "refId": "A"
         }
       ],
-      "title": "Request Rate (req/s)",
+      "title": "O1 · Request Rate (req/s)",
       "type": "timeseries"
     },
     {
@@ -104,7 +104,7 @@
           "refId": "A"
         }
       ],
-      "title": "Error Rate (4xx / 5xx)",
+      "title": "O1 · Error Rate (4xx / 5xx)",
       "type": "timeseries"
     },
     {
@@ -147,7 +147,7 @@
           "refId": "A"
         }
       ],
-      "title": "p95 Latency",
+      "title": "O1 · p95 Latency",
       "type": "timeseries"
     },
     {
@@ -190,7 +190,7 @@
           "refId": "A"
         }
       ],
-      "title": "Outbox Pending Depth",
+      "title": "R1 · Outbox Pending Depth",
       "type": "timeseries"
     },
     {
@@ -249,7 +249,7 @@
           "refId": "A"
         }
       ],
-      "title": "RabbitMQ Connection",
+      "title": "R1 · RabbitMQ Connection",
       "type": "stat"
     },
     {
@@ -308,7 +308,7 @@
           "refId": "A"
         }
       ],
-      "title": "Replicas Up",
+      "title": "R2 · Replicas Up",
       "type": "stat"
     },
     {
@@ -343,7 +343,7 @@
           "refId": "A"
         }
       ],
-      "title": "Structured Logs (Loki / X-Correlation-Id)",
+      "title": "O2 · Structured Logs (Loki / X-Correlation-Id)",
       "type": "logs"
     }
   ],

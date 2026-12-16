@@ -345,7 +345,7 @@ step_traffic() {
     expect GET "$LOCAL_INTERNAL_URL/no-such-route" 404 '' -H 'X-Service-Name: events'
   done
   echo '  sent 30 x 200 (GET /venues), 10 x 401 (no token), 10 x 403 (tickets on /bookings), 10 x 404'
-  echo "  Grafana: $LOCAL_GRAFANA_URL/d/places-overview, panels Request Rate, Error Rate (4xx / 5xx), p95 Latency"
+  echo "  Grafana: $LOCAL_GRAFANA_URL/d/places-overview, panels O1 · Request Rate (req/s), O1 · Error Rate (4xx / 5xx), O1 · p95 Latency"
 }
 
 # The lines Loki holds for a correlation id, oldest first, as "replica  message".

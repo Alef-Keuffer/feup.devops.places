@@ -24,7 +24,7 @@ We use Prometheus and Grafana, the class defaults: they run locally from one Com
 
 Limits. Requests rejected before Express matches a route (such as a `401` from authentication middleware or a `404` on an unknown path) carry `route="unmatched"`, while matched routes are normalised by `routeLabel` (`src/metrics.ts`) across both success and error responses. There are no alert rules.
 
-**Demo.** Open the dashboard *Places — HA & Observability Overview* in Grafana. Send successful requests (`curl -H "Authorization: Bearer $TOKEN" localhost:8080/venues`) and watch *Request Rate* rise. Then send failing ones: no header (`401`), `GET /bookings` on the internal listener with `X-Service-Name: tickets` (`403`), and an unknown path (`404`). *Error Rate* rises by `4xx`. *p95 Latency* changes with the load.
+**Demo.** Open the dashboard *Places — HA & Observability Overview* in Grafana. Send successful requests (`curl -H "Authorization: Bearer $TOKEN" localhost:8080/venues`) and watch *O1 · Request Rate (req/s)* rise. Then send failing ones: no header (`401`), `GET /bookings` on the internal listener with `X-Service-Name: tickets` (`403`), and an unknown path (`404`). *O1 · Error Rate (4xx / 5xx)* rises by `4xx`. *O1 · p95 Latency* changes with the load.
 
 ## O2: log aggregation with a correlation id
 

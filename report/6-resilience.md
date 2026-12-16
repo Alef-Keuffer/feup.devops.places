@@ -31,7 +31,7 @@ The message is written to the `outbox` table in the same PostgreSQL transaction 
 
 Two limits. A confirm means the broker accepted the message on the `places` exchange, not that a queue received it: Places does not publish with `mandatory`, so with no queue bound the broker drops the message and still confirms it [@rabbitmq-confirms]^["For unroutable messages, the broker will issue a confirm once the exchange verifies a message won't route to any queue (returns an empty list of queues)."]. In the shared deployment Billing's queue is bound (L7 in Open points). And if Places stops between the confirm and marking the row, the message is sent twice, which is why consumers deduplicate by Booking id.
 
-**Demo.** Stop RabbitMQ (`docker compose stop rabbitmq`), then send `POST localhost:8081/bookings` with `X-Service-Name: events`: it answers `201`, `/metrics` shows `places_outbox_pending 1` and `places_rabbitmq_connected 0`, and `/health/ready` answers `200` with `"rabbitmq":"degraded"`. After `docker compose start rabbitmq` the gauge goes back to `1` and `places_outbox_pending` to `0`. The dashboard panels *Outbox Pending Depth* and *RabbitMQ Connection* show the same.
+**Demo.** Stop RabbitMQ (`docker compose stop rabbitmq`), then send `POST localhost:8081/bookings` with `X-Service-Name: events`: it answers `201`, `/metrics` shows `places_outbox_pending 1` and `places_rabbitmq_connected 0`, and `/health/ready` answers `200` with `"rabbitmq":"degraded"`. After `docker compose start rabbitmq` the gauge goes back to `1` and `places_outbox_pending` to `0`. The dashboard panels *R1 · Outbox Pending Depth* and *R1 · RabbitMQ Connection* show the same.
 
 ## R2: losing one replica does not stop Places
 
@@ -53,4 +53,4 @@ Limits. `docker kill` is a manual stop, so Docker does not apply `restart: on-fa
 
 1. `docker kill places-1`: every request answers `200`, and `docker logs places-2` shows `Acquired outbox relay leader advisory lock`. Then `docker start places-1`.
 2. `docker stop places-1`: every request answers `200`, the log shows `Received shutdown signal; draining Places`, and the container exits `0`.
-3. In the *Request Rate* panel, which splits by replica, the stopped replica's line drops to zero and the other's rises.
+3. In the *O1 · Request Rate (req/s)* panel, which splits by replica, the stopped replica's line drops to zero and the other's rises.

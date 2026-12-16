@@ -114,12 +114,27 @@ describe('E.3 container, Compose, observability, and secrets configuration', () 
     expect(
       dashboard.panels.some(
         (panel) =>
-          panel.title === 'Replicas Up' &&
+          panel.title === 'R2 · Replicas Up' &&
           panel.type === 'stat' &&
           (panel.targets ?? []).some((t) => t.expr === 'up{job="places"}'),
       ),
     ).toBe(true);
     expect(dashboard.panels.some((panel) => panel.type === 'logs' && (panel.targets ?? []).some((t) => (t.expr ?? '').includes('{application="places"}')))).toBe(true);
+  });
+
+  it('prefixes every Overview row and panel title with a rubric ID from the grading rubric', () => {
+    const rubricIds = new Set(
+      [...fromRepo('docs/project-grading-rubric.md').matchAll(/^- \*\*([A-Z]\d+) \(/gm)].map((match) => match[1]),
+    );
+    const dashboard = JSON.parse(fromRepo('observability/grafana/dashboards/places-overview.json')) as {
+      panels: Array<{ title: string; panels?: Array<{ title: string }> }>;
+    };
+    const titles = dashboard.panels.flatMap((panel) => [panel.title, ...(panel.panels ?? []).map((p) => p.title)]);
+    expect(titles.length).toBeGreaterThan(0);
+    for (const title of titles) {
+      expect(title).toMatch(/^[A-Z]\d+ · \S/);
+      expect(rubricIds).toContain(title.split(' · ')[0]);
+    }
   });
 
   it('keeps .env ignored and provides a valid .env.example pointing at Group 4 live JWKS/issuer', () => {
