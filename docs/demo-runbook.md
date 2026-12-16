@@ -124,7 +124,7 @@ Budget from `docs/project-grading-rubric.md`: **5:00 Scenario** (`00:00–05:00`
 
 | Step | Duration | Window | Speaker | Presenter cue |
 |---|---:|---|---|---|
-| `scenario` | 5:00 | 00:00–05:00 | Alef Keuffer | Terminal (`prod`); narrate cross-group flow and leave brief buffer for live peer latency |
+| `scenario` | 5:00 | 00:00–05:00 | Alef Keuffer | Terminal (`prod`); narrate cross-group flow and leave brief buffer for live peer latency. For I6, point to the line with the Booking, Event and Venue ids, then to the same ids in the Event and charge `CANCELLED` lines |
 
 ### Part 2 — Checks (10:00)
 
@@ -135,7 +135,7 @@ Budget from `docs/project-grading-rubric.md`: **5:00 Scenario** (`00:00–05:00`
 | `compose` | 0:45 | 06:00–06:45 | Afonso da Cruz Pimenta | Terminal (`local`); mention fresh clone was built pre-demo, then point to the same Venue id in the two `GET` lines, before and after the restart |
 | `openapi` | 0:30 | 06:45–07:15 | Daniella De Leon | Terminal + `openapi.yaml` / Swagger UI tab |
 | `security` | 0:30 | 07:15–07:45 | Alef Keuffer | Terminal (`local`); highlight `401`, `403`, `201` |
-| `event` | 0:30 | 07:45–08:15 | Alef Keuffer | Terminal (`local`) + RabbitMQ UI optional |
+| `event` | 0:30 | 07:45–08:15 | Alef Keuffer | Terminal (`local`) + RabbitMQ UI optional; say it is supplementary I6 evidence that plays G2 locally, after `scenario` showed the real peers |
 | `r1` | 1:15 | 08:15–09:30 | Alef Keuffer | Terminal (`local`) + Grafana Loki link printed at end |
 | `r2` | 1:15 | 09:30–10:45 | Afonso da Cruz Pimenta | Terminal (`local`); wait for `places-1` healthcheck |
 | `traffic` | 0:45 | 10:45–11:30 | Afonso da Cruz Pimenta | Switch to Grafana Overview dashboard panels |
