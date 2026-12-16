@@ -10,7 +10,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 // the stack and rubric item of each step (docs/project-grading-rubric.md, "Final demo"). The framework's
 // own `health` check sits before the local checks.
 const RUNBOOK = [
-  ['scenario', 'prod', 'G1,G2'],
+  ['scenario', 'prod', 'G1,G2,I6'],
   ['health', 'local', '-'],
   ['ops', 'local', 'I1,A2'],
   ['compose', 'local', 'I5'],
@@ -895,6 +895,16 @@ describe('demo.sh scenario (G1, G2)', () => {
         `DELETE /venues/${VENUE_ID} vm`,
       ]),
     );
+  });
+
+  it('ties both peer reactions to the one Booking and Event it cancelled (I6)', async () => {
+    const prod = await fakeProdGateway();
+    const { code, stdout } = await demo(['scenario'], prod.env);
+    expect(code).toBe(0);
+    expect(stdout).toContain(`Booking ${BOOKING_ID} of Event ${EVENT_ID} on Venue ${VENUE_ID}`);
+    const after = stdout.slice(stdout.indexOf(`DELETE ${prod.env.DEMO_PROD_URL}/venues/${VENUE_ID}/bookings/${BOOKING_ID} -> 204`));
+    expect(after).toContain(`G2 Event ${EVENT_ID} is CANCELLED`);
+    expect(after).toContain(`G3 Billing venue charge for Booking ${BOOKING_ID} is CANCELLED`);
   });
 
   it('passes when G1 has no rated Venues yet', async () => {

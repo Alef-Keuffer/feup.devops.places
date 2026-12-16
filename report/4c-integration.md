@@ -21,6 +21,8 @@ Every external request below goes through Group 4's live AWS API Gateway (<https
 7. **Event and venue charge cancelled (G5 to G4 Amazon MQ to G2 Events and G3 Billing).** Places' outbox relay emits *Booking cancelled* on exchange `places` with routing key `BookingCancelled`. Two peer queues react independently:
    - Group 2's queue `g2.event-service.booking-cancelled` cancels the Event; `scripts/demo.sh` polls `GET /events/{eventId}` until `status` is `CANCELLED`.
    - Group 3 Billing's queue `g3.billing.BookingCancelled` cancels the unpaid venue charge; `scripts/demo.sh` polls `GET /venue-charges?eventId={eventId}` until the charge's `status` is `CANCELLED`.
+
+   Sec. \ref{messages-through-the-shared-broker-i6} traces this message for I6.
 8. **Idempotent *Event cancelled* handling (G2 to G4 Amazon MQ to G5 Places).** Cancelling the Event causes Group 2 to emit *Event cancelled* on exchange `events` with routing key `EventCancelled`. Places' durable queue `g5.event-cancelled` receives it and runs `handleEventCancelled`, which finds no remaining Booking for the Event and changes nothing (NFR-5). `scripts/demo.sh` verifies that `GET /venues/{venueId}/bookings` answers `200 []`.
 9. **Cached Rating read (G1 Reviews to G5 Places via Gateway).** `scripts/demo.sh` calls `GET /venues/{venueId}` through the Gateway (`200`) and queries `GET /ratings/venues` through the Gateway (which proxies to Group 1's `GET /api/v1/ratings/venues`). When a rated Venue in Group 1 also exists in Places, the script verifies that `GET /venues/{ratedId}` returns the same `rating` that `refreshRatings` cached from Group 1 (ADR-0002). Finally, `scripts/demo.sh` removes the temporary demo Venue with `DELETE /venues/{venueId}` (`204`) so the scenario can be rehearsed repeatedly without leaving stray Venues behind.
 
@@ -31,6 +33,29 @@ Places connects to Group 4's shared production infrastructure for both synchrono
 - **Gateway and Users service.** External callers reach Places through Group 4's live AWS API Gateway (<https://lo3ybtubmd.execute-api.eu-north-1.amazonaws.com>), which routes `/venues` and `/venues/*` to Places' public HTTPS host (`g5Url`: <https://places.16-170-80-134.sslip.io>) and answers `404` on `/bookings/*`. Users log in at Group 4's Users service (`POST /users/login`), which issues RS256 JWTs with issuer <https://lo3ybtubmd.execute-api.eu-north-1.amazonaws.com>, audience `dcn-event-platform`, `sub` set to the user's UUID, and `roles` carrying the user's assigned roles (such as `venue-manager` and `promoter`). The Gateway validates tokens at the edge, strips `X-User-*` and `X-Service-Name`, and forwards `Authorization: Bearer <jwt>` unchanged. Places validates the Bearer token again directly against Group 4's JWKS (`/.well-known/jwks.json`) so that bypassing the Gateway cannot forge identity headers (ADR-0011). In the demo, `scripts/demo.sh scenario` exercises this path with live production tokens for `POST /venues`, `DELETE /venues/{venueId}/bookings/{bookingId}`, `GET /venues/{venueId}/bookings`, and `GET /venues/{venueId}`.
 - **Shared message broker.** In production, both Places replicas connect to Group 4's Amazon MQ RabbitMQ broker as user `g5-places` over AMQPS. The broker address in `PROD_RABBITMQ_URL` is \nolinkurl{amqps://b-e2ead202-25e3-4217-8edd-0726e521dd5e.mq.eu-north-1.on.aws:5671}. Places asserts its own durable topic exchange `places` (routing keys `BookingConfirmed` and `BookingCancelled`), checks Group 2's durable topic exchange `events` passively, and binds its durable queue `g5.event-cancelled` to `events` with routing key `EventCancelled` (ADR-0009). We declined Group 4's proposal (group4 PR #54) to make `g5-places` the sole consumer of `system.logs`, because aggregating other groups' logs is outside Places' frozen scope, would require its own storage and retention design, and is not credited by any rubric item; with no queue bound, the broker drops those records without affecting publishers.
 - **Reviews integration.** Production sets `PROD_REVIEWS_URL` to Group 1's Render deployment (<https://reviews-service-fhmv.onrender.com>), so `refreshRatings` populates cached Venue Ratings from Group 1's live `GET /api/v1/ratings/venues` endpoint on startup and every five minutes (ADR-0002).
+
+### Messages through the shared broker (I6)
+
+The production scenario is the primary evidence for I6. In step 6, the Venue Manager cancels a Booking through Places. Places publishes *Booking cancelled* on Group 4's shared broker, and consumers in two other groups' services react to it in step 7. Table \ref{tab:i6-trace} names each part of that path. The same names appear in Sec. \ref{messages}, where Table \ref{tab:booking-cancelled} defines the payload.
+
+| Part | Name in production |
+|-------------------|---------------------------------------------------------------|
+| Broker | Group 4's Amazon MQ RabbitMQ broker. Places connects as user `g5-places` over AMQPS (`PROD_RABBITMQ_URL`). |
+| Exchange | `places`, a durable topic exchange that Places asserts. |
+| Routing key | `BookingCancelled`, the message type. |
+| Envelope | `{ messageId, type, occurredAt, schemaVersion: 1, payload }` (ADR-0009). The payload carries `bookingId`, `eventId`, `promoterId`, `venueId` and `cancelledBy: "venue-manager"`. |
+| Consumer queues | `g2.event-service.booking-cancelled` (Events, Group 2) and `g3.billing.BookingCancelled` (Billing, Group 3). |
+| Delivery | Persistent messages. The outbox relay marks a message sent only after the broker confirms it (Sec. \ref{reliable-delivery}). Billing and Events deduplicate by `bookingId`. Group 2 and Group 3 set the acknowledgement and dead-letter policy of their own queues. Places' queue `g5.event-cancelled` dead-letters to `g5.dlx` (Sec. \ref{messages}). |
+
+: The path of *Booking cancelled* in step 7 of the production scenario. \label{tab:i6-trace}
+
+`cancelVenueBooking` removes the Booking and writes *Booking cancelled* to the outbox in the same transaction. The outbox relay then publishes it on `places` (Sec. \ref{reliable-delivery}). Step 5 shows the earlier message on the same exchange: *Booking confirmed* (routing key `BookingConfirmed`) makes Billing create the venue charge. Step 8 shows the opposite direction: Places' queue `g5.event-cancelled` consumes Group 2's *Event cancelled* from exchange `events`.
+
+`scripts/demo.sh scenario` ties every observation to one Booking. In step 4 it prints one line with the ids of the Booking, its Event and its Venue. Before the cancellation, Billing holds a venue charge for that Booking with status `PENDING`. After `DELETE /venues/{venueId}/bookings/{bookingId}` answers `204`, the script polls the peers' own APIs through the Gateway. It waits until `GET /events/{eventId}` reports `CANCELLED` and until `GET /venue-charges?eventId={eventId}` reports the charge with that `bookingId` as `CANCELLED`. The step fails if either change does not happen within `DEMO_EVENT_TIMEOUT` seconds. The script observes the reactions in Events and Billing, not on the broker itself.
+
+**Evidence.** On 16 December 2026 we ran `scripts/demo.sh scenario` against production at revision `f2b024c`, and it passed. The script printed Booking `a359263a` of Event `66073576` on Venue `9a3d8c13` (ids shortened). Billing created the venue charge for Booking `a359263a` as `PENDING`. After the cancellation, Event `66073576` became `CANCELLED` and the charge for Booking `a359263a` became `CANCELLED`. The Venue then had no Bookings left. For cleanup, the script removed the Venue with `deleteVenue` (`204`). We then read the Venue through the Gateway, and the `GET` answered `404`. The cancelled Event and charge stay in Group 2's and Group 3's records. This record leaves out the demo accounts and tokens.
+
+The local `event` step is supplementary evidence. It plays Group 2 on the local stack: it publishes *Event cancelled* on the local exchange `events`, and Places' consumer on `g5.event-cancelled` removes the Booking. It needs no peer, so it still shows Places' consumer if a peer deployment is down. On the same day and revision it passed on a separate local stack.
 
 ## Integrated deployment (G3)
 
@@ -46,8 +71,8 @@ We rejected running only on Group 4's integrated Compose for G1 and G2, because 
 
 | Stack | Configuration files | Rubric items | `scripts/demo.sh` steps |
 |-----------------|-------------------------------|---------------|-----------------------------------|
-| **Production** (AWS EC2 `t3.small`) | `docker-compose.yml`, `docker-compose.prod.yml`, `Caddyfile`, deployed via `scripts/deploy.sh` | G1, G2 | `scenario` |
-| **Local** (fresh clone) | `docker-compose.yml` | I1--I8, A1--A5, R1, R2, O1, O2 | `ops` (I1, A2), `compose` (I5), `openapi` (I2), `security` (I3), `event` (I6, A4), `r1` (R1), `r2` (R2), `traffic` (O1), `o2` (O2), `ci` (I7, I4, I8), `diagram` (A1), `data` (A3), `communication` (A4), `tokens` (A5) |
+| **Production** (AWS EC2 `t3.small`) | `docker-compose.yml`, `docker-compose.prod.yml`, `Caddyfile`, deployed via `scripts/deploy.sh` | G1, G2, I6 | `scenario` (G1, G2, I6) |
+| **Local** (fresh clone) | `docker-compose.yml` | I1--I8, A1--A5, R1, R2, O1, O2 | `ops` (I1, A2), `compose` (I5), `openapi` (I2), `security` (I3), `event` (supplementary I6, A4), `r1` (R1), `r2` (R2), `traffic` (O1), `o2` (O2), `ci` (I7, I4, I8), `diagram` (A1), `data` (A3), `communication` (A4), `tokens` (A5) |
 | **Integrated** (G4 shared Compose) | Group 4's `compose.integration.yaml` (`dcn-integration`) | G3, A1 | `integrated` |
 
 : The three stacks Places runs on, the rubric items each demonstrates, and the corresponding `scripts/demo.sh` steps (matching `scripts/demo.sh plan`). \label{tab:stacks}
