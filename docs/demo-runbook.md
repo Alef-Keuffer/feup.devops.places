@@ -75,7 +75,7 @@ Time spent fixing setup counts against the 20-minute slot (`docs/project-grading
 - [ ] **RabbitMQ Management UI:** `http://localhost:15672` (optional broker view for `places`, `events`, and `g5.event-cancelled`).
 - [ ] **OpenAPI / Swagger UI:** `http://localhost:8080/docs` and `openapi.yaml` open in the editor (for I2).
 - [ ] **Delivery 2 Report PDF:** open at the A1 architecture diagram (for `diagram`).
-- [ ] **GitHub repository:** Actions (`ci.yml`, incl. failed test-gate run `49141166944`), Issues, and Merged PRs tabs ready (for `ci`).
+- [ ] **GitHub repository:** Issues and Merged PRs tabs ready (for `ci`). `ci` prints the links to the two CI runs it opens: the green run for the latest commit on `main`, and failed-gate [run 49141166944](https://github.com/Alef-Keuffer/feup.devops.places/actions/runs/49141166944). If the latest commit on `main` has no finished green run, wait for it or fix `main` before the demo.
 
 ### 5. Accounts, tokens, and CLI tools — verify T-15 min
 
@@ -140,7 +140,7 @@ Budget from `docs/project-grading-rubric.md`: **5:00 Scenario** (`00:00–05:00`
 | `r2` | 1:15 | 09:30–10:45 | Afonso da Cruz Pimenta | Terminal (`local`); wait for `places-1` healthcheck |
 | `traffic` | 0:45 | 10:45–11:30 | Afonso da Cruz Pimenta | Switch to Grafana Overview dashboard panels |
 | `o2` | 0:45 | 11:30–12:15 | Afonso da Cruz Pimenta | Open Grafana URL with `var-correlation_id` |
-| `ci` | 0:45 | 12:15–13:00 | Afonso da Cruz Pimenta | Terminal + GitHub Actions / Issues / PRs tabs |
+| `ci` | 0:45 | 12:15–13:00 | Afonso da Cruz Pimenta | Terminal; open the two printed run links: the green run for the latest commit on `main`, then run 49141166944, whose test job failed on an assertion while lint, Docker and `gitleaks` passed; then the Issues / PRs tabs |
 | `diagram` | 0:30 | 13:00–13:30 | Alef Keuffer | Figure 3 beside local terminal, show G5 |
 | `data` | 0:30 | 13:30–14:00 | Alef Keuffer | Terminal (`local`); point to G1 `Rating` match |
 | `communication` | 0:30 | 14:00–14:30 | Alef Keuffer | Terminal (`local`) |
