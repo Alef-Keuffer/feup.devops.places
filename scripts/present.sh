@@ -30,11 +30,11 @@ cue() {
     traffic) echo 'Open Grafana. Watch request rate, errors and p95 latency as traffic arrives.' ;;
     o2) echo 'Follow one booking from database write to publication in Loki.' ;;
     ci) echo 'Show both CI outcomes, scan history for secrets and show the merged work.' ;;
-    diagram) echo 'Open Figure 3. Show Nginx, both Places replicas and PostgreSQL on the local laptop.' ;;
+    diagram) echo 'Open Figure 3. Show Nginx, both Places replicas and PostgreSQL on the local stack.' ;;
     data) echo 'Compare a Reviews rating with the copy served by Places.' ;;
     communication) echo 'Watch a synchronous booking request produce BookingConfirmed.' ;;
     tokens) echo 'Compare the roles issued by Users for our two accounts.' ;;
-    integrated) echo 'Return to Figure 3 on the integrated laptop. Show the Gateway, Users, broker, Reviews, Events, Tickets and Billing.' ;;
+    integrated) echo 'Return to Figure 3 on the integrated stack. Show the Gateway, Users, broker, Reviews, Events, Tickets and Billing.' ;;
   esac
 }
 
@@ -85,7 +85,9 @@ if [ "$preview" = no ]; then
 fi
 for step in $steps; do
   stack=$(echo "$plan" | awk -v name="$step" '$1 == name {print $2}')
-  printf '\n# [%s] %s\n' "$stack" "$(cue "$step")"
+  # The rubric items this step evidences, from the ITEM column of demo.sh plan ("-" for none).
+  items=$(echo "$plan" | awk -v name="$step" '$1 == name && $3 != "-" {gsub(",", ", ", $3); print "Rubric " $3 ": "}')
+  printf '\n# [%s] %s%s\n' "$stack" "$items" "$(cue "$step")"
   cmd="./scripts/demo.sh $step"
   if [ "$preview" = yes ]; then
     echo "places $ $cmd"

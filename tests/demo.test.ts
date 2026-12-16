@@ -1117,4 +1117,11 @@ describe('presenter controls', () => {
   it('keeps the complete presentation in runbook order', () => {
     expect(preview('--full')).toEqual(RUNBOOK.map(([name]) => name));
   });
+
+  it('names the rubric items each cue evidences', () => {
+    const cues = execFileSync('bash', ['scripts/present.sh', '--preview', '--full'], { encoding: 'utf8' })
+      .split('\n').filter((line) => line.startsWith('# ['));
+    expect(cues[0]).toContain('[prod] Rubric G1, G2, I6: ');
+    expect(cues[1]).not.toContain('Rubric'); // health has no item
+  });
 });
