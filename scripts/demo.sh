@@ -663,6 +663,11 @@ submit_venue() {
   [ -n "$VENUE_ID" ] || die "submitVenue answered no id"
 }
 
+# getVenue of $VENUE_ID, as Events on the internal listener.
+read_venue() {
+  expect GET "$LOCAL_INTERNAL_URL/venues/$VENUE_ID" 200 "\"id\":\"$VENUE_ID\"" -H 'x-service-name: events'
+}
+
 # requestBooking for a new Event, as Events on the internal listener; leaves the Event's id in $EVENT_ID.
 request_booking() {
   EVENT_ID=$(uuid)
@@ -674,7 +679,7 @@ step_ops() {
   local vm
   vm=$(token DEMO_VENUE_MANAGER_TOKEN)
   submit_venue
-  expect GET "$LOCAL_INTERNAL_URL/venues/$VENUE_ID" 200 "\"id\":\"$VENUE_ID\"" -H 'x-service-name: events'
+  read_venue
   request_booking
   expect GET "$LOCAL_PUBLIC_URL/venues/$VENUE_ID/availability?firstDay=2030-06-10&lastDay=2030-06-12" 200 \
     '"takenDays":["2030-06-10"' -H "authorization: Bearer $vm"
@@ -684,13 +689,13 @@ step_ops() {
 # `down` without -v removes the containers and keeps the named volumes, so the same Venue id is read twice.
 step_compose() {
   submit_venue
-  expect GET "$LOCAL_INTERNAL_URL/venues/$VENUE_ID" 200 "\"id\":\"$VENUE_ID\"" -H 'x-service-name: events'
+  read_venue
   echo '  docker compose down'
   compose down || die "docker compose down failed"
   echo '  docker compose up -d --wait'
   compose up -d --wait || die "docker compose up failed"
   until_true 30 'Places to answer again' curl -s -o /dev/null --max-time 2 "$LOCAL_INTERNAL_URL/health/live"
-  expect GET "$LOCAL_INTERNAL_URL/venues/$VENUE_ID" 200 "\"id\":\"$VENUE_ID\"" -H 'x-service-name: events'
+  read_venue
 }
 
 # Each answered status must be one openapi.yaml lists for the operation; bodies are checked by their fields.
