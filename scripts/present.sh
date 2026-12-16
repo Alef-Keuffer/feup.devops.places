@@ -30,11 +30,11 @@ cue() {
     traffic) echo 'Open Grafana. Watch request rate, errors and p95 latency as traffic arrives.' ;;
     o2) echo 'Follow one booking from database write to publication in Loki.' ;;
     ci) echo 'Show both CI outcomes, scan history for secrets and show the merged work.' ;;
-    diagram) echo 'Match the architecture diagram to the running containers.' ;;
+    diagram) echo 'Open Figure 3. Show Nginx, both Places replicas and PostgreSQL on the local laptop.' ;;
     data) echo 'Compare a Reviews rating with the copy served by Places.' ;;
     communication) echo 'Watch a synchronous booking request produce BookingConfirmed.' ;;
     tokens) echo 'Compare the roles issued by Users for our two accounts.' ;;
-    integrated) echo 'Switch to the shared Compose project and show its services together.' ;;
+    integrated) echo 'Return to Figure 3 on the integrated laptop. Show the Gateway, Users, broker, Reviews, Events, Tickets and Billing.' ;;
   esac
 }
 

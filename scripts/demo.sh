@@ -67,11 +67,11 @@ r2              local       R2        no    kill, then stop, places-1 under load
 traffic         local       O1        no    send 2xx, 401, 403 and 404 requests for the Grafana panels
 o2              local       O2        no    book with an X-Correlation-Id, find its log lines in Loki
 ci              local       I7,I4,I8  yes   latest and failed CI runs, gitleaks over all history, issues, merged PRs
-diagram         local       A1        no    docker compose ps: every service of docker-compose.yml runs
+diagram         local       A1        no    Figure 3: Nginx, both Places replicas and PostgreSQL (peers in integrated)
 data            local       A3        no    the call refreshRatings makes to G1, GET /api/v1/ratings/venues, then that Rating in Places
 communication   local       A4        no    POST /bookings as G2 answers 201, then BookingConfirmed arrives on exchange places
 tokens          local       A5        no    G4 POST /users/login as Venue Manager and Promoter, the roles each token carries
-integrated      integrated  G3        no    compare G4 compose.integration.yaml config --services with ps -a
+integrated      integrated  G3,A1     no    Figure 3 peers, broker and Gateway: compare G4 config --services with ps -a
 '
 
 die() { echo "demo.sh: $*" >&2; exit 1; }
@@ -142,7 +142,8 @@ show_services() {
 
 # Compare every configured service with ps -a, including completed setup jobs.
 check_services() {
-  local jobs=$1 services bad
+  local jobs=$1 services bad label service missing="" figure
+  figure=$(cat)
   shift
   services=$(docker compose "$@" config --services) || die "docker compose $* config --services failed"
   [[ "$services" =~ [^[:space:]] ]] || die "docker compose $* config lists no services"
@@ -164,6 +165,18 @@ check_services() {
       }
     }')
   [ -z "$bad" ] || die "not running: $(printf '%s\n' "$bad" | paste -sd, -)"
+
+  # The active configuration can itself omit a Figure 3 service. Read the
+  # figure labels from the caller and show only rows verified by the check.
+  echo "Figure 3"
+  while read -r service label; do
+    if ! grep -Fxq "$service" <<< "$services"; then
+      missing="$missing $service"
+    else
+      printf '  %-24s %s running\n' "$label" "$service"
+    fi
+  done <<< "$figure"
+  [ -z "$missing" ] || die "Figure 3 missing from Compose config:$missing"
 }
 
 step_health() { expect GET "$LOCAL_INTERNAL_URL/health/live" 200 '{"status":"ok"}'; }
@@ -357,7 +370,12 @@ step_o2() {
 }
 
 step_diagram() {
-  check_services rabbitmq-init -f "$ROOT/docker-compose.yml"
+  check_services rabbitmq-init -f "$ROOT/docker-compose.yml" <<'FIGURE'
+nginx Nginx
+places-1 Places replica 1
+places-2 Places replica 2
+postgres PostgreSQL
+FIGURE
 }
 
 step_data() {
@@ -733,7 +751,16 @@ step_integrated() {
   local group4=${DEMO_GROUP4_DIR:-"$ROOT/../group4"}
   cd "$group4" || die "set DEMO_GROUP4_DIR to the Group 4 checkout containing compose.integration.yaml"
   check_services "broker-init g1-migrate g2-event-migrate g2-promoter-migrate" \
-    -p dcn-integration -f compose.integration.yaml
+    -p dcn-integration -f compose.integration.yaml <<'FIGURE'
+gateway Gateway (G4)
+users Users (G4)
+broker Broker (G4)
+g1-reviews Reviews (G1)
+g2-event-api Events API (G2)
+g2-event-worker Events worker (G2)
+g3-ticketing Tickets (G3)
+g3-billing Billing (G3)
+FIGURE
   require_stack integrated
 }
 

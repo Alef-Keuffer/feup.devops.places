@@ -26,7 +26,7 @@ const RUNBOOK = [
   ['data', 'local', 'A3'],
   ['communication', 'local', 'A4'],
   ['tokens', 'local', 'A5'],
-  ['integrated', 'integrated', 'G3'],
+  ['integrated', 'integrated', 'G3,A1'],
 ];
 
 // A port nothing listens on: the stack behind it is down.
@@ -480,7 +480,7 @@ describe('demo.sh diagram (A1)', () => {
   it('shows docker compose ps and passes when every service of the Compose runs', async () => {
     const env = { ...(await localStack()), ...fakeDocker(LOCAL_PS, LOCAL_SERVICES) };
     const { code, stdout } = await demo(['diagram'], env);
-    expect(stdout).toContain('places-2 running');
+    expect(stdout).toMatch(/Places replica 2\s+places-2 running/);
     expect(stdout).toContain('PASS diagram');
     expect(code).toBe(0);
   });
@@ -495,7 +495,17 @@ describe('demo.sh diagram (A1)', () => {
   });
 });
 
-describe('demo.sh integrated (G3)', () => {
+describe('demo.sh integrated (G3, A1)', () => {
+  it('rejects a shared configuration that omits the Tickets service even if all configured containers run', async () => {
+    const docker = fakeDocker('gateway running 0\n', 'gateway\n');
+    const { code, stderr } = await demo(['integrated'], {
+      ...docker,
+      DEMO_INTEGRATED_URL: await fakeListener(404, '{}'),
+    });
+    expect(code).not.toBe(0);
+    expect(stderr).toMatch(/missing from Compose config:.*g3-ticketing/);
+  });
+
   it.each([
     [null, 'config --services failed'],
     ['', 'config lists no services'],
@@ -506,13 +516,13 @@ describe('demo.sh integrated (G3)', () => {
   });
 
   it('names a configured service even when its container never existed', async () => {
-    const docker = fakeDocker('gateway running 0\n', 'gateway\ng5-places\n');
+    const docker = fakeDocker('gateway running 0\n', 'gateway\ng3-ticketing\n');
     const { code, stderr } = await demo(['integrated'], {
       ...docker,
       DEMO_INTEGRATED_URL: await fakeListener(404, '{}'),
     });
     expect(code).not.toBe(0);
-    expect(stderr).toContain('g5-places (not started)');
+    expect(stderr).toContain('g3-ticketing (not started)');
   });
 
   it("refuses to run when G4's integrated stack is not up", async () => {
@@ -523,13 +533,19 @@ describe('demo.sh integrated (G3)', () => {
   });
 
   it("shows docker compose ps of G4's dcn-integration project and passes when every service runs", async () => {
+    const running = [
+      'gateway', 'users', 'broker', 'g1-reviews', 'g2-event-api', 'g2-event-worker',
+      'g3-ticketing', 'g3-billing', 'g5-places',
+    ];
+    const jobs = ['broker-init', 'g1-migrate', 'g2-event-migrate', 'g2-promoter-migrate'];
     const docker = fakeDocker(
-      'gateway running 0\ng5-places running 0\nbroker-init exited 0\ng1-migrate exited 0\ng2-event-migrate exited 0\ng2-promoter-migrate exited 0\n',
-      'gateway\ng5-places\nbroker-init\ng1-migrate\ng2-event-migrate\ng2-promoter-migrate\n',
+      [...running.map((name) => `${name} running 0`), ...jobs.map((name) => `${name} exited 0`)].join('\n'),
+      [...running, ...jobs].join('\n'),
     );
     const env = { DEMO_INTEGRATED_URL: await fakeListener(404, '{}'), ...docker };
     const { code, stdout } = await demo(['integrated'], env);
     expect(stdout).toContain('g5-places running');
+    expect(stdout).toMatch(/Tickets \(G3\)\s+g3-ticketing running/);
     expect(stdout).toContain('PASS integrated');
     expect(code).toBe(0);
     const calls = readFileSync(docker.FAKE_DOCKER_LOG!, 'utf8');
