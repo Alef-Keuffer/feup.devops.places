@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { trace } from '@opentelemetry/api';
+import { isSpanContextValid, trace } from '@opentelemetry/api';
 import { Histogram, Counter, Gauge, Registry } from 'prom-client';
 import type { Request, RequestHandler, Response } from 'express';
 import type { OutboxMessageType } from './bookings/outbox.js';
@@ -125,7 +125,13 @@ export const correlationIdMiddleware: RequestHandler = (req, res, next) => {
   const correlationId = incoming && incoming.length > 0 ? incoming : randomUUID();
   res.setHeader('X-Correlation-Id', correlationId);
   // Tempo cannot search the logs, so the Request trace dashboard finds the trace by this span attribute.
-  trace.getActiveSpan()?.setAttribute('correlation_id', correlationId);
+  const span = trace.getActiveSpan();
+  span?.setAttribute('correlation_id', correlationId);
+  // W3C Trace Context Level 2 `traceresponse`: the O2 demo links to this request's trace without searching Tempo.
+  const sc = span?.spanContext();
+  if (sc && isSpanContextValid(sc)) {
+    res.setHeader('traceresponse', `00-${sc.traceId}-${sc.spanId}-${sc.traceFlags.toString(16).padStart(2, '0')}`);
+  }
   withRequestLogContext(correlationId, next);
 };
 

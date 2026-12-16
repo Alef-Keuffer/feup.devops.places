@@ -235,6 +235,36 @@ describe('observability logging', () => {
     }
   });
 
+  it("answers the request's trace in a W3C traceresponse header, so the O2 demo can link straight to its spans", async () => {
+    const exporter = new tracing.InMemorySpanExporter();
+    const provider = new node.NodeTracerProvider({ spanProcessors: [new tracing.SimpleSpanProcessor(exporter)] });
+    provider.register();
+    try {
+      const headers: Record<string, string> = {};
+      const req = { get: () => undefined } as unknown as Request;
+      const res = { setHeader: (name: string, value: string) => ((headers[name.toLowerCase()] = value), res) } as unknown as Response;
+      trace.getTracer('test').startActiveSpan('GET /ping', (span) => {
+        correlationIdMiddleware(req, res, () => {});
+        span.end();
+      });
+      const { traceId, spanId } = exporter.getFinishedSpans()[0]!.spanContext();
+      expect(headers.traceresponse).toBe(`00-${traceId}-${spanId}-01`);
+    } finally {
+      await provider.shutdown();
+      trace.disable();
+      context.disable();
+    }
+  });
+
+  it('sends no traceresponse header when no span is recording the request', () => {
+    const headers: Record<string, string> = {};
+    const req = { get: () => undefined } as unknown as Request;
+    const res = { setHeader: (name: string, value: string) => ((headers[name.toLowerCase()] = value), res) } as unknown as Response;
+    correlationIdMiddleware(req, res, () => {});
+    expect(headers.traceresponse).toBeUndefined();
+    expect(headers['x-correlation-id']).toBeDefined();
+  });
+
   it('binds the correlation ID and replica to the request child logger', async () => {
     const bindings = await withRequestLogContext('trace-from-client', async () => {
       await Promise.resolve();
