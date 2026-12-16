@@ -743,7 +743,7 @@ step_ci() {
   [ -n "$main_sha" ] || die "missing latest main SHA"
   main_run_info=$(gh run list --workflow ci.yml --branch main --limit 1 \
     --json databaseId,conclusion,headSha \
-    --jq '.[0] // empty | "\(.databaseId) \(if .conclusion == "" then "pending" else .conclusion end) \(.headSha)"') ||
+    --jq '.[0] // empty | "\(.databaseId) \(if (.conclusion // "") == "" then "pending" else .conclusion end) \(.headSha)"') ||
     die "gh could not list the CI runs"
   [ -n "$main_run_info" ] || die "no CI run found on main (missing evidence for $main_sha)"
   read -r run conclusion head_sha <<<"$main_run_info"
