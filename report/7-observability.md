@@ -13,12 +13,14 @@ Each replica serves `GET /metrics` on its internal listener (`:3001`), so the Ga
 | `http_request_duration_seconds` | histogram | `method`, `route`, `status_code` | p95 latency; buckets from 5 ms to 5 s. |
 | `places_outbox_pending` | gauge | none | Messages saved and not yet sent to the broker (R1). |
 | `places_rabbitmq_connected` | gauge | none | `1` if the replica has a broker connection (R1). |
+| `places_messages_published_total` | counter | `type` | Messages the outbox relay published and the broker confirmed (I6). |
+| `places_messages_consumed_total` | counter | `type`, `result` | Messages consumed, by outcome: `cancelled`, `ignored`, `rejected` (to the dead-letter queue) or `requeued` (I6). |
 
 : The metrics of Places. \label{tab:metrics}
 
 The `requestMetrics` middleware records the three HTTP metrics when a response finishes. It runs before authentication, so a request rejected with `401` is counted too.
 
-This is Richardson's Application metrics pattern [@richardson2019, sec. 11.3.4]^["Services report metrics to a central server that provides aggregation, visualization, and alerting." (p. 373)]. Prometheus scrapes `places-1:3001` and `places-2:3001` every 5 s (`observability/prometheus/prometheus.yml`). The dashboard `observability/grafana/dashboards/`\allowbreak`places-overview.json` is committed and provisioned, with panels for request rate, error rate by `status_class`, p95 latency, outbox depth, broker connection, *R2 · Replicas Up* and logs. The three HTTP panels exclude `/health/*` and `/metrics` so probe and scrape traffic does not mask application traffic. Places is one service, so "per service" means per replica: the three rubric panels split by `replica`.
+This is Richardson's Application metrics pattern [@richardson2019, sec. 11.3.4]^["Services report metrics to a central server that provides aggregation, visualization, and alerting." (p. 373)]. Prometheus scrapes `places-1:3001` and `places-2:3001` every 5 s (`observability/prometheus/prometheus.yml`). The dashboard `observability/grafana/dashboards/`\allowbreak`places-overview.json` is committed and provisioned, with panels for request rate, error rate by `status_class`, p95 latency, outbox depth, broker connection, *R2 · Replicas Up* and logs, and a row *I6 · Messaging* with the two message counters, outbox depth and broker connection. The three HTTP panels exclude `/health/*` and `/metrics` so probe and scrape traffic does not mask application traffic. Places is one service, so "per service" means per replica: the three rubric panels split by `replica`.
 
 We use Prometheus and Grafana, the class defaults: they run locally from one Compose file, and Prometheus' pull model [@richardson2019, sec. 11.3.4]^["With the pull model, the Metrics Service (or its agent running locally) invokes a service API to retrieve the metrics from the service instance." (p. 375)] shows a stopped replica as a line that ends, with no change to Places. We found no property of Places that favours an alternative.
 
