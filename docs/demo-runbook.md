@@ -6,11 +6,11 @@
 
 ## Presenting from the terminal
 
-Run `./scripts/present.sh --preview` to read the cues without contacting any services. After setup, run `./scripts/present.sh` for the short talk below. Press Enter to reveal each command and Enter again to execute it. At either prompt, type `s` and Enter to skip or `q` and Enter to finish. Inside a running step, press Enter at the extra pauses to complete cancellation or restore RabbitMQ.
+Run `./scripts/present.sh --preview` to read the cues without contacting any services. After setup, run `./scripts/present.sh` for the short talk below. Press Enter to reveal each command and Enter again to execute it. At either prompt, type `s` and Enter to skip or `q` and Enter to finish. Inside a running step, press Enter at the extra pauses to complete cancellation or remove the broker rule.
 
 | Command | When to use it |
 |---|---|
-| `./scripts/present.sh --local` | Skip production and start with the broker outage. Start the local Compose stack first and open Grafana. No demo accounts or rated venue needed. |
+| `./scripts/present.sh --local` | Skip production and start with the replica failure. Start the local Compose stack first and open Grafana. No demo accounts or rated venue needed. |
 | `./scripts/present.sh --full` | Run the graded sequence. Keep the examiner-selected calls ready. At the final prompt type `s` on the local laptop and run `./scripts/demo.sh integrated` on the second laptop. |
 | `./scripts/present.sh --from r2` | Resume the short talk at replica failure. Combine with `--full` to resume the graded sequence. |
 | `./scripts/present.sh -d` | Disable the typing effect. Commands still execute. Add `--preview` to read any programme offline. |
@@ -18,7 +18,7 @@ Run `./scripts/present.sh --preview` to read the cues without contacting any ser
 ### Short talk speaker notes
 
 1. **Concert booking.** “A promoter books a venue through Events. Places confirms the booking and Billing creates a charge. What happens if the venue manager cancels?” Point to `PENDING`, press Enter, then show both `CANCELLED` results and the empty booking list. This creates real production records. Let the step finish so it can remove the temporary venue.
-2. **Broker outage.** “We save the booking and its outgoing message in one database transaction.” Point to the successful booking and pending count while RabbitMQ is offline. Press Enter. “The relay publishes the message after reconnection. The pending count is back to zero.”
+2. **Broker outage.** “A firewall rule on our production host cuts only Places off Group 4's broker. The other groups keep theirs. We save the booking and its outgoing message in one database transaction.” The step waits up to 3 minutes for Places to notice the silent broker. Point to the successful booking and the pending count on production Grafana. Press Enter. “The rule is gone, the relay publishes the message after reconnection, and the pending count is back to zero.” Ctrl-C at any point also removes the rule.
 3. **Replica failure.** “Watch the HTTP results while one replica disappears. The other replica keeps serving requests and holds the relay lock.” The script restarts the killed replica explicitly. Compare exit 137 with the graceful exit 0.
 4. **Traffic.** Switch to Grafana Places Overview. “We sent 30 successful requests and 30 deliberate failures. Here’s the effect on request rate, error rate and p95 latency.”
 5. **One booking.** Open the Grafana link printed by `o2`. “Did this particular booking reach the broker? The same correlation ID connects the outbox write and publication.” Point to both log entries.
@@ -75,12 +75,14 @@ Run this once, before the first deploy that includes the observability host. Cad
 
 Grafana stores its admin password in its volume on first start, so changing `GRAFANA_ADMIN_PASSWORD` later has no effect. To change it afterwards, run `docker compose exec grafana grafana cli admin reset-admin-password '<new password>'` on the host.
 
+- [ ] Check that `r1` can reach the host: `ssh ec2-user@places.16-170-80-134.sslip.io 'sudo -n iptables -S DOCKER-USER'` prints the chain with no `places-demo-r1` rule. `r1` uses that ssh target and the checkout at `~/feup.devops.places`; override them with `DEMO_PROD_SSH` and `DEMO_PROD_DIR`.
+
 ### 2. Local stack (`local`) — start T-30 min
 
 - [ ] Start from a fresh clone of this repository with `.env` copied from `.env.example` (never committed) and `REVIEWS_URL=https://reviews-service-fhmv.onrender.com` set.
 - [ ] Run the initial `docker compose up -d --build` (the fresh-clone setup for I5 happens here, before the timer; the `compose` step only restarts the stack). Never run `docker compose down -v` on this laptop before the demo: it deletes the named volumes and every Venue prepared below.
 - [ ] Prepare the G1 `Rating` precondition for `data`: submit a Venue locally, post a review for that Venue ID at G1 Reviews, and either wait up to 5 minutes (`RATINGS_REFRESH_INTERVAL_MS=300000`) for `refreshRatings` or restart `places-1` and `places-2` so the cached `Rating` populates immediately.
-- [ ] Note: `r1` and `o2` insert their own demo Venue straight into local PostgreSQL, so no manual seeding is needed for them.
+- [ ] Note: `o2` inserts its own demo Venue straight into local PostgreSQL, and `r1` into production PostgreSQL, deleting it at the end, so no manual seeding is needed for them.
 - [ ] If asked to run `npm test` locally on macOS with Colima, export `DOCKER_HOST="unix://${HOME}/.colima/default/docker.sock"`, `TESTCONTAINERS_DOCKER_SOCKET_OVERRIDE=/var/run/docker.sock`, and `TESTCONTAINERS_RYUK_DISABLED=true`.
 
 ### 3. Integrated stack (`integrated`) — start T-20 min
@@ -164,7 +166,7 @@ Budget from `docs/project-grading-rubric.md`: **5:00 Scenario** (`00:00–05:00`
 | `openapi` | 0:30 | 06:45–07:15 | Daniella De Leon | Terminal + `openapi.yaml` / Swagger UI tab |
 | `security` | 0:30 | 07:15–07:45 | Alef Keuffer | Terminal (`local`); highlight `401`, `403`, `201` |
 | `event` | 0:30 | 07:45–08:15 | Alef Keuffer | Terminal (`local`) + RabbitMQ UI optional; say it is supplementary I6 evidence that plays G2 locally, after `scenario` showed the real peers |
-| `r1` | 1:15 | 08:15–09:30 | Alef Keuffer | Terminal (`local`) + Grafana Loki link printed at end |
+| `r1` | 1:15 | 08:15–09:30 | Alef Keuffer | Terminal (`prod`) + production Grafana Overview, R1 panels; up to 3 min may pass before Places notices the broker is gone |
 | `r2` | 1:15 | 09:30–10:45 | Afonso da Cruz Pimenta | Terminal (`local`); wait for `places-1` healthcheck |
 | `traffic` | 0:45 | 10:45–11:30 | Afonso da Cruz Pimenta | Switch to Grafana Overview dashboard panels |
 | `o2` | 0:45 | 11:30–12:15 | Afonso da Cruz Pimenta | Open Grafana URL with `var-correlation_id` |

@@ -67,14 +67,14 @@ In that shared configuration, Places is defined in [integration/g5.yaml](https:/
 
 ## Where Places runs
 
-Each integration and verification item in the rubric places different demands on the runtime environment: G1 and G2 require live peer deployments and Group 4's AWS Gateway and Amazon MQ; I5 requires a fresh local clone started with `docker compose up`; R1 and R2 stop and kill containers under load; O1 and O2 display local Prometheus, Grafana, and Loki dashboards; and G3 starts the integrated multi-group stack from one shared Compose configuration. Places therefore runs on three stacks, each defined by version-controlled files (ADR-0013).
+Each integration and verification item in the rubric places different demands on the runtime environment: G1 and G2 require live peer deployments and Group 4's AWS Gateway and Amazon MQ; I5 requires a fresh local clone started with `docker compose up`; R1 cuts Places off Group 4's broker in production; R2 stops and kills containers under load; O1 and O2 display local Prometheus, Grafana, and Loki dashboards; and G3 starts the integrated multi-group stack from one shared Compose configuration. Places therefore runs on three stacks, each defined by version-controlled files (ADR-0013).
 
 We rejected running only on Group 4's integrated Compose for G1 and G2, because its Gateway and Users service are local copies rather than Group 4's live AWS Gateway and Amazon MQ, and it would leave Group 4's `g5Url` and Group 2's production `PLACES_API_URL` without a live Places endpoint. We also rejected deploying only the public listener (Group 2 and Group 3 call the internal listener in production), hosting on Render (which serves one container and one port, losing our two replicas behind Nginx and the second listener), and exposing a laptop over a tunnel (which is unavailable whenever the laptop sleeps).
 
 | Stack | Configuration files | Rubric items | `scripts/demo.sh` steps |
 |-----------------|-------------------------------|---------------|-----------------------------------|
-| **Production** (AWS EC2 `c7i-flex.large`) | `docker-compose.yml`, `docker-compose.prod.yml`, `Caddyfile`, deployed via `scripts/deploy.sh` | G1, G2, I6 | `scenario` (G1, G2, I6) |
-| **Local** (fresh clone) | `docker-compose.yml` | I1--I8, A1--A5, R1, R2, O1, O2 | `ops` (I1, A2), `compose` (I5), `openapi` (I2), `security` (I3), `event` (supplementary I6, A4), `r1` (R1), `r2` (R2), `traffic` (O1), `o2` (O2), `ci` (I7, I4, I8), `diagram` (A1), `data` (A3), `communication` (A4), `tokens` (A5) |
+| **Production** (AWS EC2 `c7i-flex.large`) | `docker-compose.yml`, `docker-compose.prod.yml`, `Caddyfile`, deployed via `scripts/deploy.sh` | G1, G2, I6, R1 | `scenario` (G1, G2, I6), `r1` (R1) |
+| **Local** (fresh clone) | `docker-compose.yml` | I1--I8, A1--A5, R2, O1, O2 | `ops` (I1, A2), `compose` (I5), `openapi` (I2), `security` (I3), `event` (supplementary I6, A4), `r2` (R2), `traffic` (O1), `o2` (O2), `ci` (I7, I4, I8), `diagram` (A1), `data` (A3), `communication` (A4), `tokens` (A5) |
 | **Integrated** (G4 shared Compose) | Group 4's `compose.integration.yaml` (`dcn-integration`) | G3, A1 | `integrated` |
 
 : The three stacks Places runs on, the rubric items each demonstrates, and the corresponding `scripts/demo.sh` steps (matching `scripts/demo.sh plan`). \label{tab:stacks}

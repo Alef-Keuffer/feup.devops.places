@@ -1,13 +1,13 @@
 # Resilience patterns
 
-Places must keep taking Bookings when something it depends on fails. We implement two patterns, each against a different failure: the outbox against the loss of the message broker (R1), and two replicas behind a proxy against the loss of one Places process (R2). Both can be shown on one laptop with `docker compose up`.
+Places must keep taking Bookings when something it depends on fails. We implement two patterns, each against a different failure: the outbox against the loss of the message broker (R1), and two replicas behind a proxy against the loss of one Places process (R2). R1 is shown on production and R2 on the local stack (ADR-0014).
 
 | | R1 | R2 |
 |------------------|-----------------------------------------|-----------------------------------------|
 | Pattern | Transactional outbox, publisher confirms, reconnection with backoff | Two replicas behind Nginx, with failover, probes and graceful shutdown |
-| Failure | RabbitMQ is down | One replica stops or crashes |
+| Failure | The broker is unreachable | One replica stops or crashes |
 | Pointer | `src/messaging/outbox-relay.ts`, `src/messaging/rabbitmq.ts`, `src/bookings/outbox.ts`, `src/health.ts` | `docker-compose.yml`, `nginx/nginx.conf`, `src/server.ts`, `src/health.ts` |
-| Demo | `docker compose stop rabbitmq` | `docker kill places-1`, `docker stop places-1` |
+| Demo | `scripts/demo.sh r1`: an `iptables` rule on the production host | `docker kill places-1`, `docker stop places-1` |
 
 : The two resilience patterns. \label{tab:resilience}
 
@@ -31,7 +31,9 @@ The message is written to the `outbox` table in the same PostgreSQL transaction 
 
 Two limits. A confirm means the broker accepted the message on the `places` exchange, not that a queue received it: Places does not publish with `mandatory`, so with no queue bound the broker drops the message and still confirms it [@rabbitmq-confirms]^["For unroutable messages, the broker will issue a confirm once the exchange verifies a message won't route to any queue (returns an empty list of queues)."]. In the shared deployment Billing's queue is bound (L7 in Open points). And if Places stops between the confirm and marking the row, the message is sent twice, which is why consumers deduplicate by Booking id.
 
-**Demo.** Stop RabbitMQ (`docker compose stop rabbitmq`), then send `POST localhost:8081/bookings` with `X-Service-Name: events`: it answers `201`, `/metrics` shows `places_outbox_pending 1` and `places_rabbitmq_connected 0`, and `/health/ready` answers `200` with `"rabbitmq":"degraded"`. After `docker compose start rabbitmq` the gauge goes back to `1` and `places_outbox_pending` to `0`. The dashboard panels *R1 · Outbox Pending Depth* and *R1 · RabbitMQ Connection* show the same.
+**Demo.** The demo runs on production, where the broker is Group 4's Amazon MQ, which every group uses. Stopping it would break every group's demo, so `scripts/demo.sh r1` cuts off only Places instead (ADR-0014 decision 7). Over ssh it inserts one rule at the top of the host's `DOCKER-USER` chain. The rule drops TCP from the addresses of `places-1` and `places-2` to the broker's addresses on port 5671. Docker sends only container traffic through `DOCKER-USER`, and the rule matches only those two source addresses, so the host and every other container keep the broker. The rule also drops packets of the open connection, so Places notices the outage only when two heartbeats go missing, up to about two minutes with Amazon MQ's 60 s heartbeat.
+
+`/health/ready` then answers `200` with `"rabbitmq":"degraded"`, and a `POST /bookings` with `X-Service-Name: events` answers `201`. `/metrics` shows `places_outbox_pending 1` and `places_rabbitmq_connected 0`. When the presenter continues, the step deletes every rule it tagged. The gauge returns to `1` and `places_outbox_pending` to `0`, as the panels *R1 · Outbox Pending Depth* and *R1 · RabbitMQ Connection* show on production Grafana. A shell `trap` removes the rule on a normal exit, a failed check, Ctrl-C and a closed terminal. The step then cancels its Booking and deletes its demo Venue.
 
 ## R2: losing one replica does not stop Places
 

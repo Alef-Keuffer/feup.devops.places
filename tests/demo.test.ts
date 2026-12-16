@@ -1,4 +1,4 @@
-import { execFile, execFileSync } from 'node:child_process';
+import { execFile, execFileSync, spawn } from 'node:child_process';
 import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -17,7 +17,7 @@ const RUNBOOK = [
   ['openapi', 'local', 'I2'],
   ['security', 'local', 'I3'],
   ['event', 'local', 'I6,A4'],
-  ['r1', 'local', 'R1'],
+  ['r1', 'prod', 'R1'],
   ['r2', 'local', 'R2'],
   ['traffic', 'local', 'O1'],
   ['o2', 'local', 'O2'],
@@ -166,13 +166,157 @@ describe('demo.sh traffic', () => {
   });
 });
 
-describe('demo.sh r1 and r2', () => {
+describe('demo.sh r2', () => {
   // Real `docker compose` with an unreachable socket: a cold Docker CLI on a loaded CI runner can exceed the 5 s default timeout.
-  it.each(['r1', 'r2'])('%s stops nothing when this repository\'s Compose stack is not reachable', async (step) => {
+  it.each(['r2'])('%s stops nothing when this repository\'s Compose stack is not reachable', async (step) => {
     const stack = await fakeStack(200, '{"status":"ok"}');
     const { code, stderr } = await demo([step], { ...stack, DOCKER_HOST: 'unix:///nonexistent/docker.sock' });
     expect(code).not.toBe(0);
     expect(stderr).toContain('cannot list the local Compose stack');
+  }, 60_000);
+});
+
+// Addresses the fake production host gives: the two Places replicas, Nginx, and the two A records of
+// Amazon MQ's endpoint (as `getent ahostsv4` lists them, one line per socket type).
+const PLACES_IPS = '172.18.0.5,172.18.0.6';
+const BROKER_HOST = 'b-demo.mq.eu-north-1.on.aws';
+const BROKER_IPS = '13.60.1.1,13.60.1.2';
+
+interface FakeProd {
+  env: Record<string, string>;
+  /** The DOCKER-USER rules the fake host holds now, one per line, as `iptables -S` prints them. */
+  rules: () => string[];
+  /** Every iptables and ssh invocation, in order. */
+  log: () => string[];
+}
+
+/**
+ * A fake production host. `ssh` runs the command it is given with bash on this machine, as sshd does
+ * with the login shell, with a PATH holding fake `sudo`, `iptables`, `docker`, `getent` and `curl`.
+ * The fake `iptables` keeps the DOCKER-USER chain in a file. The fake `curl` answers as Places does:
+ * while a DROP rule holds, the broker is degraded and a Booking's message stays in the outbox.
+ * FAKE_DEGRADE=never keeps the broker up whatever the chain holds; FAKE_BOOKING overrides POST /bookings' status.
+ */
+function fakeProd(): FakeProd {
+  const dir = mkdtempSync(join(tmpdir(), 'demo-prod-'));
+  tempDirs.push(dir);
+  const bin = join(dir, 'bin');
+  const deploy = join(dir, 'deploy');
+  const chain = join(dir, 'chain');
+  const log = join(dir, 'log');
+  execFileSync('mkdir', ['-p', bin, deploy]);
+  writeFileSync(chain, '');
+  writeFileSync(log, '');
+  writeFileSync(join(deploy, '.env'), `PROD_RABBITMQ_URL=amqps://g5-places:s3cret@${BROKER_HOST}:5671\n`);
+  const tool = (dirName: string, name: string, body: string) => {
+    writeFileSync(join(dirName, name), `#!/usr/bin/env bash\n${body}\n`);
+    chmodSync(join(dirName, name), 0o755);
+  };
+  // Local `ssh`: drops options, takes the target, runs the joined command as the remote login shell would.
+  const local = join(dir, 'local');
+  execFileSync('mkdir', ['-p', local]);
+  tool(local, 'ssh', `echo "ssh $*" >> '${log}'
+while [ "\${1#-}" != "$1" ]; do case $1 in -o) shift 2 ;; *) shift ;; esac; done
+[ "$1" = ec2-user@prod.example ] || { echo "ssh: unexpected target $1" >&2; exit 255; }
+shift
+cd && PATH='${bin}':$PATH exec bash -c "$*"`);
+  tool(bin, 'sudo', `[ "$1" = -n ] && shift; exec "$@"`);
+  tool(bin, 'iptables', `echo "iptables $*" >> '${log}'
+case "$1 $2" in
+  "-I DOCKER-USER") shift 2; echo "-A DOCKER-USER $*" > '${chain}.new'; cat '${chain}' >> '${chain}.new'; mv '${chain}.new' '${chain}' ;;
+  "-D DOCKER-USER") shift 2; grep -vxF -e "-A DOCKER-USER $*" '${chain}' > '${chain}.new' || true; mv '${chain}.new' '${chain}' ;;
+  "-S DOCKER-USER") echo "-N DOCKER-USER"; cat '${chain}' ;;
+  *) echo "iptables: unexpected $*" >&2; exit 2 ;;
+esac`);
+  tool(bin, 'getent', `[ "$1 $2" = "ahostsv4 ${BROKER_HOST}" ] || exit 2
+for ip in 13.60.1.2 13.60.1.1; do for t in STREAM DGRAM RAW; do echo "$ip      $t \${2}"; done; done`);
+  tool(bin, 'docker', `case "$*" in
+  "inspect -f "*" places-1 places-2") echo 172.18.0.5; echo 172.18.0.6 ;;
+  "compose ps -q nginx") echo nginxid ;;
+  "inspect -f "*" nginxid") echo 172.18.0.4 ;;
+  "compose exec -T postgres "*) cat > /dev/null ;;
+  *) echo "docker: unexpected $*" >&2; exit 2 ;;
+esac`);
+  tool(bin, 'curl', `echo "curl $*" >> '${log}'
+url=\${@: -1}; method=GET
+while [ $# -gt 1 ]; do [ "$1" = -X ] && method=$2; shift; done
+[ "\${url%%/*}" = "http:" ] && [ "\${url#http://172.18.0.4:8081}" != "$url" ] || { echo "curl: unexpected $url" >&2; exit 7; }
+path=\${url#http://172.18.0.4:8081}
+blocked=no; [ "$FAKE_DEGRADE" != never ] && grep -q 'DROP' '${chain}' && blocked=yes
+pending=0; [ -f '${dir}/booked' ] && [ $blocked = yes ] && pending=1
+case "$method $path" in
+  "GET /health/ready") [ $blocked = yes ] && s=degraded || s=up; printf '{"status":"ok","dependencies":{"postgres":"up","rabbitmq":"%s"}}\\n200' $s ;;
+  "GET /metrics") printf 'places_outbox_pending %s\\nplaces_rabbitmq_connected %s\\n\\n200' $pending $([ $blocked = yes ] && echo 0 || echo 1) ;;
+  "POST /bookings") touch '${dir}/booked'; printf '{"id":"${BOOKING_ID}"}\\n%s' "\${FAKE_BOOKING:-201}" ;;
+  "DELETE /bookings/${BOOKING_ID}"*) printf '\\n204' ;;
+  *) printf '{}\\n404' ;;
+esac`);
+  return {
+    env: {
+      PATH: `${local}:${process.env.PATH}`,
+      DEMO_PROD_SSH: 'ec2-user@prod.example',
+      DEMO_PROD_DIR: deploy,
+    },
+    rules: () => readFileSync(chain, 'utf8').split('\n').filter(Boolean),
+    log: () => readFileSync(log, 'utf8').split('\n').filter(Boolean),
+  };
+}
+
+describe('demo.sh r1 (R1 on production)', () => {
+  const RULE = `-s ${PLACES_IPS} -d ${BROKER_IPS} -p tcp --dport 5671 -m comment --comment places-demo-r1 -j DROP`;
+
+  it('drops only the Places replicas\' traffic to Amazon MQ, books through the outage, and removes the rule', async () => {
+    const prod = fakeProd();
+    const gateway = await fakeListener(200, '{}');
+    const { code, stdout, stderr } = await demo(['r1'], { ...prod.env, DEMO_PROD_URL: gateway });
+    expect(stderr).toBe('');
+    expect(code).toBe(0);
+    const iptables = prod.log().filter((l) => l.startsWith('iptables -I') || l.startsWith('iptables -D'));
+    expect(iptables).toEqual([`iptables -I DOCKER-USER ${RULE}`, `iptables -D DOCKER-USER ${RULE}`]);
+    expect(stdout).toContain('"rabbitmq":"degraded"');
+    expect(stdout).toContain('places_outbox_pending 1, places_rabbitmq_connected 0');
+    expect(stdout).toContain('places_outbox_pending 0, places_rabbitmq_connected 1');
+    expect(stdout).toContain('PASS r1');
+    expect(prod.log().some((l) => /^curl .*-X POST .*X-Correlation-Id: demo-outage-\d+ .*\/bookings$/.test(l))).toBe(true);
+    expect(prod.log().some((l) => l.startsWith('curl -s --max-time 10 -X DELETE') && l.endsWith(`/bookings/${BOOKING_ID}`))).toBe(true);
+    expect(prod.rules()).toEqual([]);
+  }, 60_000);
+
+  it('removes the rule when a check fails', async () => {
+    const prod = fakeProd();
+    const gateway = await fakeListener(200, '{}');
+    const { code, stderr } = await demo(['r1'], { ...prod.env, DEMO_PROD_URL: gateway, FAKE_BOOKING: '500' });
+    expect(code).not.toBe(0);
+    expect(stderr).toContain('FAIL POST');
+    expect(prod.log()).toContain(`iptables -I DOCKER-USER ${RULE}`);
+    expect(prod.rules()).toEqual([]);
+  }, 60_000);
+
+  it.each(['SIGINT', 'SIGTERM'] as const)('removes the rule when the presenter interrupts it (%s)', async (signal) => {
+    const prod = fakeProd();
+    const gateway = await fakeListener(200, '{}');
+    const child = spawn('bash', ['scripts/demo.sh', 'r1'], {
+      env: { ...process.env, ...prod.env, DEMO_PROD_URL: gateway, FAKE_DEGRADE: 'never' },
+      detached: true,
+    });
+    let stdout = '';
+    child.stdout.on('data', (c) => (stdout += c));
+    const exited = new Promise<number | null>((r) => child.on('exit', (c) => r(c)));
+    for (let i = 0; i < 200 && prod.rules().length === 0; i++) await new Promise((r) => setTimeout(r, 100));
+    expect(prod.rules()).toHaveLength(1);
+    process.kill(-child.pid!, signal);
+    expect(await exited).not.toBe(0);
+    expect(prod.rules()).toEqual([]);
+    expect(stdout).not.toContain('PASS r1');
+  }, 60_000);
+
+  it('adds no rule when the host cannot be reached', async () => {
+    const prod = fakeProd();
+    const gateway = await fakeListener(200, '{}');
+    const { code, stderr } = await demo(['r1'], { ...prod.env, DEMO_PROD_URL: gateway, DEMO_PROD_SSH: 'nobody@elsewhere' });
+    expect(code).not.toBe(0);
+    expect(stderr).toContain('nobody@elsewhere');
+    expect(prod.log().some((l) => l.startsWith('iptables'))).toBe(false);
   }, 60_000);
 });
 
@@ -1110,7 +1254,7 @@ describe('presenter controls', () => {
 
   it('previews the short talk and can resume without repeating production', () => {
     expect(preview()).toEqual(['scenario', 'r1', 'r2', 'traffic', 'o2']);
-    expect(preview('--local')).toEqual(['r1', 'r2', 'traffic', 'o2']);
+    expect(preview('--local')).toEqual(['r2', 'traffic', 'o2']);
     expect(preview('--from', 'traffic')).toEqual(['traffic', 'o2']);
   });
 

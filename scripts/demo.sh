@@ -27,7 +27,10 @@
 #   DEMO_LOCAL_RABBITMQ_URL  the local broker's management API (default http://localhost:15672), with
 #                            DEMO_RABBITMQ_USER and DEMO_RABBITMQ_PASSWORD (default places, as .env.example)
 #   DEMO_EVENT_TIMEOUT       seconds to wait for an event (default 10)
-# The local resilience and observability steps (r1, r2, traffic, o2) also use Docker Compose on this
+# r1 runs on the production host over ssh (DEMO_PROD_SSH, default ec2-user@places.16-170-80-134.sslip.io,
+#   key in your ssh agent; passwordless sudo there), in its deploy checkout DEMO_PROD_DIR (default
+#   ~/feup.devops.places, as scripts/deploy.sh), and points at DEMO_PROD_GRAFANA_URL.
+# The local resilience and observability steps (r2, traffic, o2) also use Docker Compose on this
 # repository's docker-compose.yml, jq, DEMO_LOCAL_LOKI_URL (default http://localhost:3100) and
 # DEMO_LOCAL_GRAFANA_URL (default http://localhost:3000).
 # The ci step needs gh (logged in), jq and gitleaks; the compose step runs docker compose in this checkout.
@@ -47,6 +50,9 @@ DEMO_QUEUE=g5.demo.communication
 EVENT_TIMEOUT=${DEMO_EVENT_TIMEOUT:-10}
 LOCAL_LOKI_URL=${DEMO_LOCAL_LOKI_URL:-http://localhost:3100}
 LOCAL_GRAFANA_URL=${DEMO_LOCAL_GRAFANA_URL:-http://localhost:3000}
+PROD_SSH=${DEMO_PROD_SSH:-ec2-user@places.16-170-80-134.sslip.io}
+PROD_DIR=${DEMO_PROD_DIR:-'~/feup.devops.places'}
+PROD_GRAFANA_URL=${DEMO_PROD_GRAFANA_URL:-https://observability.16-170-80-134.sslip.io}
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 
 # The one table of steps, in the rubric's demo order (docs/project-grading-rubric.md, "Final demo").
@@ -62,7 +68,7 @@ compose         local       I5        no    on a fresh clone: docker compose dow
 openapi         local       I2        yes   searchVenues and getVenue of no Venue; each answered status is in openapi.yaml
 security        local       I3        no    POST /venues: no token 401, wrong role 403, venue-manager 201
 event           local       I6,A4     no    supplementary to scenario: play G2, publish EventCancelled; the Places consumer removes the Booking
-r1              local       R1        no    stop RabbitMQ: a Booking still answers 201, waits in the outbox, flushes on restart
+r1              prod        R1        no    cut Places off Amazon MQ with an iptables rule: a Booking answers 201, waits in the outbox, flushes once the rule goes
 r2              local       R2        no    kill, then stop, places-1 under load: every request answers 200
 traffic         local       O1        no    send 2xx, 401, 403 and 404 requests for the Grafana panels
 o2              local       O2        no    book with an X-Correlation-Id, find its log lines in Loki
@@ -286,33 +292,107 @@ present_pause() {
   fi
 }
 
+# --- R1 on production (ADR-0014 decision 7): an iptables rule cuts only Places off Amazon MQ.
+
+# The remote half of r1, run by bash on the production host in the deploy checkout: block, unblock,
+# call METHOD PATH [BODY [CORRELATION_ID]] against the internal listener through Nginx, or sql STATEMENT.
+# The rule sits in DOCKER-USER, which sees only container traffic, and matches only the addresses of
+# places-1 and places-2 towards the broker's port 5671, so the host and any other container keep the broker.
+IFS= read -r -d '' PROD_REMOTE <<'REMOTE' || true
+set -euo pipefail
+cd "${1/#\~/$HOME}"
+shift
+export COMPOSE_FILE=docker-compose.yml:docker-compose.prod.yml
+tag=places-demo-r1
+ips() { docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}' "$@" | xargs | tr ' ' ,; }
+tagged() { sudo -n iptables -S DOCKER-USER | { grep -e "--comment $tag" || true; }; }
+case $1 in
+  block)
+    broker_host=$(sed -n "s|^PROD_RABBITMQ_URL=[\"']*amqps://.*@\([^:/@\"']*\).*|\1|p" .env)
+    [ -n "$broker_host" ] || { echo "no amqps PROD_RABBITMQ_URL in $PWD/.env" >&2; exit 1; }
+    broker=$(getent ahostsv4 "$broker_host" | awk '{ print $1 }' | sort -u | paste -sd , -)
+    [ -n "$broker" ] || { echo "cannot resolve $broker_host" >&2; exit 1; }
+    places=$(ips places-1 places-2)
+    sudo -n iptables -I DOCKER-USER -s "$places" -d "$broker" -p tcp --dport 5671 -m comment --comment "$tag" -j DROP
+    tagged ;;
+  unblock)
+    # Deletes every tagged rule, so a retry, or a replica that changed address, leaves none behind.
+    # The rule's words hold no spaces, so word splitting rebuilds its arguments.
+    tagged | sed 's/^-A /-D /' | while read -r rule; do sudo -n iptables $rule; done
+    [ -z "$(tagged)" ] ;;
+  call)
+    nginx=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}' "$(docker compose ps -q nginx)" | awk '{ print $1 }')
+    curl -s --max-time 10 -X "$2" -w '\n%{http_code}' -H 'X-Service-Name: events' -H 'Content-Type: application/json' \
+      ${4:+-d "$4"} ${5:+-H "X-Correlation-Id: $5"} "http://$nginx:8081$3" ;;
+  sql) docker compose exec -T postgres sh -c 'psql -qAt -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"' <<<"$2" ;;
+  *) echo "unknown action $1" >&2; exit 2 ;;
+esac
+REMOTE
+
+# on_prod ACTION [ARGS...]: runs PROD_REMOTE on the production host. Every word is quoted for the remote shell.
+on_prod() {
+  ssh -n -o BatchMode=yes -o ConnectTimeout=10 "$PROD_SSH" \
+    "bash -c $(printf %q "$PROD_REMOTE") r1 $(printf '%q ' "$PROD_DIR" "$@")" || return 1
+}
+
+# prod_call METHOD PATH [BODY [CORRELATION_ID]]: sets STATUS and BODY from Places' internal listener on the production host.
+prod_call() {
+  local out
+  out=$(on_prod call "$@") || die "$1 $2 on $PROD_SSH: no response"
+  STATUS=${out##*$'\n'}
+  BODY=${out%$'\n'*}
+}
+# prod_expect METHOD PATH STATUS [BODY [CORRELATION_ID]]: fails loudly unless the response has STATUS.
+prod_expect() {
+  prod_call "$1" "$2" "${4:-}" "${5:-}"
+  echo "  $1 $2 -> $STATUS (internal listener on $PROD_SSH)"
+  [ "$STATUS" = "$3" ] || { echo "FAIL $1 $2"; echo "  expected: $3"; echo "  actual:   $STATUS $BODY"; } >&2
+  [ "$STATUS" = "$3" ] || exit 1
+}
+prod_metric() { prod_call GET /metrics; printf '%s\n' "$BODY" | awk -v m="$1" '$1 == m { print $2 }'; }
+prod_metric_is() { [ "$(prod_metric "$1")" = "$2" ]; }
+prod_metric_positive() { [ "$(prod_metric "$1")" -gt 0 ] 2>/dev/null; }
+prod_rabbitmq_is() { prod_call GET /health/ready; [ "$STATUS" = 200 ] && [[ "$BODY" == *"\"rabbitmq\":\"$1\""* ]]; }
+
+remove_broker_rule() {
+  echo "  removing the DOCKER-USER rule on $PROD_SSH"
+  on_prod unblock || { echo "demo.sh: could not remove the rule; run: ssh $PROD_SSH sudo iptables -S DOCKER-USER" >&2; return 1; }
+}
+
 step_r1() {
-  require_local_containers
-  local venue cid
-  venue=$(seed_venue)
+  local venue cid booking
   cid=demo-outage-$(date +%s)
-  trap 'compose start rabbitmq >/dev/null 2>&1' EXIT
-  echo '  docker compose stop rabbitmq'
-  compose stop rabbitmq >/dev/null 2>&1 || die 'could not stop rabbitmq'
-  until_true 30 '/health/ready to report RabbitMQ degraded' rabbitmq_is degraded
+  venue=$(uuid)
+  on_prod sql "INSERT INTO venue (id, venue_manager_id, name, street, postal_code, city, latitude, longitude,
+                   capacity, area, price_per_day, type, images, equipment, rooms)
+VALUES ('$venue', '$(uuid)', 'Demo outage hall', 'Rua do Demo 1', '4000-001', 'Porto', 41.15, -8.61,
+        100, 250, 500.00, 'auditorium', '[]', '[]', '[]');" >/dev/null || die "could not insert a demo Venue on $PROD_SSH"
+  # The rule must go whatever ends the step: a failed check, Ctrl-C, or a terminal closing.
+  trap 'remove_broker_rule; on_prod sql "DELETE FROM venue WHERE id = '"'$venue'"';" >/dev/null || true' EXIT
+  trap 'exit 130' INT TERM HUP
+  echo "  sudo iptables -I DOCKER-USER ... --dport 5671 -j DROP (on $PROD_SSH)"
+  on_prod block | sed 's/^/  /' || die "could not add the DOCKER-USER rule on $PROD_SSH"
+  # amqplib notices a silent broker after missing two heartbeats; Amazon MQ proposes 60 s.
+  until_true 180 '/health/ready to report RabbitMQ degraded' prod_rabbitmq_is degraded
   echo '  /health/ready answers 200 with "rabbitmq":"degraded"'
-  book "$cid" "$venue"
-  until_true 15 'places_outbox_pending above 0' metric_positive places_outbox_pending
-  metric_is places_rabbitmq_connected 0 || die 'places_rabbitmq_connected is not 0 while RabbitMQ is down'
-  echo "  places_outbox_pending $(metric places_outbox_pending), places_rabbitmq_connected 0"
-  until_true 30 "Loki to hold the Booking's outbox line" loki_has "$cid" 'Wrote outbox message'
-  ! loki_has "$cid" 'Published outbox message' || die "$cid was published while RabbitMQ was down"
-  echo "  Loki has 'Wrote outbox message' for $cid and no 'Published outbox message'"
-  present_pause 'The booking committed. Restart RabbitMQ and watch the outbox drain.'
-  echo '  docker compose start rabbitmq'
-  compose start rabbitmq >/dev/null 2>&1 || die 'could not start rabbitmq'
-  trap - EXIT
-  until_true 90 'the outbox to flush' metric_is places_outbox_pending 0
-  until_true 30 '/health/ready to report RabbitMQ up' rabbitmq_is up
-  until_true 30 'places_rabbitmq_connected to be 1' metric_is places_rabbitmq_connected 1
-  until_true 30 "Loki to hold the published message of $cid" loki_has "$cid" 'Published outbox message'
-  echo "  places_outbox_pending 0, places_rabbitmq_connected 1, and Loki has 'Published outbox message' for $cid"
-  echo "  Grafana: $LOCAL_GRAFANA_URL/d/places-overview?var-correlation_id=$cid"
+  prod_expect POST /bookings 201 \
+    "{\"eventId\":\"$(uuid)\",\"promoterId\":\"$(uuid)\",\"venueId\":\"$venue\",\"firstDay\":\"2031-03-01\",\"lastDay\":\"2031-03-02\"}" "$cid"
+  echo "  POST /bookings with X-Correlation-Id: $cid answered 201"
+  booking=$(json 'd.id ?? ""')
+  until_true 15 'places_outbox_pending above 0' prod_metric_positive places_outbox_pending
+  prod_metric_is places_rabbitmq_connected 0 || die 'places_rabbitmq_connected is not 0 while the broker is cut off'
+  echo "  places_outbox_pending $(prod_metric places_outbox_pending), places_rabbitmq_connected 0"
+  echo "  Grafana: $PROD_GRAFANA_URL/d/places-overview?var-correlation_id=$cid"
+  present_pause 'The booking committed and waits in the outbox. Remove the rule and watch it drain.'
+  remove_broker_rule || exit 1
+  until_true 120 'the outbox to flush' prod_metric_is places_outbox_pending 0
+  until_true 60 '/health/ready to report RabbitMQ up' prod_rabbitmq_is up
+  until_true 30 'places_rabbitmq_connected to be 1' prod_metric_is places_rabbitmq_connected 1
+  echo "  places_outbox_pending 0, places_rabbitmq_connected 1"
+  # Cancel, so peers that charged the Booking close it, then drop the demo Venue (its Bookings cascade).
+  prod_expect DELETE "/bookings/$booking" 204
+  on_prod sql "DELETE FROM venue WHERE id = '$venue';" >/dev/null || die "could not delete demo Venue $venue"
+  trap - EXIT INT TERM HUP
 }
 
 step_r2() {
@@ -809,6 +889,8 @@ run_step() {
   echo "RUN $name ($stack)"
   CURRENT_STEP="$name ($stack)"
   trap on_step_exit EXIT
+  # Wait for the step's own cleanup (r1's iptables rule) before exiting on a signal.
+  trap 'exit 143' TERM HUP
   (
     # Report missing services even if the integrated Gateway itself is down.
     if [ "$stack" != integrated ]; then require_stack "$stack"; fi
@@ -820,7 +902,7 @@ run_step() {
     fi
   )
   CURRENT_STEP=''
-  trap - EXIT
+  trap - EXIT TERM HUP
   echo "PASS $name"
 }
 
