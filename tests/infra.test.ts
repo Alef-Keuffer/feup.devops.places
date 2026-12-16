@@ -128,7 +128,12 @@ describe('E.3 container, Compose, observability, and secrets configuration', () 
     };
     const row = dashboard.panels.find((panel) => panel.type === 'row' && panel.title === 'I6 · Messaging');
     expect(row).toBeDefined();
-    const rowPanels = dashboard.panels.filter((panel) => panel.type !== 'row' && panel.gridPos.y > row!.gridPos.y);
+    const nextRowY = Math.min(
+      ...dashboard.panels.filter((panel) => panel.type === 'row' && panel.gridPos.y > row!.gridPos.y).map((panel) => panel.gridPos.y),
+    );
+    const rowPanels = dashboard.panels.filter(
+      (panel) => panel.type !== 'row' && panel.gridPos.y > row!.gridPos.y && panel.gridPos.y < nextRowY,
+    );
     const rowExprs = rowPanels.flatMap((panel) => (panel.targets ?? []).map((t) => t.expr ?? ''));
     for (const metric of [
       'places_messages_published_total',

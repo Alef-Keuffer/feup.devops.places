@@ -351,6 +351,7 @@ export class OutboxRelay {
             prepared.properties,
             this.confirmTimeoutMs,
           );
+          recordMessagePublished(row.type);
         } catch (error) {
           failed = true;
           this.logger.warn('Failed to publish outbox message; stopping batch for retry', {
@@ -371,7 +372,6 @@ export class OutboxRelay {
         );
 
         published += 1;
-        recordMessagePublished(row.type);
         this.logger.info('Published outbox message', {
           seq: row.seq,
           messageId: row.message_id,
