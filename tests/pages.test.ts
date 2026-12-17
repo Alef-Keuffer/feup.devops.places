@@ -16,17 +16,17 @@ describe('grader panel on GitHub Pages (#195)', () => {
 
   it('has one section per rubric item with a live view, each starting with its rubric ID', () => {
     expect(sections.map(([, id]) => id)).toEqual(['o1', 'o2', 'r1', 'r2', 'i2', 'i6', 'i7', 'g1']);
-    for (const [, id, heading] of sections) expect(heading).toMatch(new RegExp(`^${id.toUpperCase()} · `));
+    for (const [, id = '', heading] of sections) expect(heading).toMatch(new RegExp(`^${id.toUpperCase()} · `));
   });
 
   it('gives each section a one-line claim and a link to an existing report heading', () => {
-    for (const [, id, , body] of sections) {
+    for (const [, id, , body = ''] of sections) {
       expect(body, id).toMatch(/<p class="claim">[^<\n]+<\/p>/);
       const report = [...body.matchAll(new RegExp(`href="${repo}/blob/main/(report/[^"#]+)#([^"]+)"`, 'g'))];
       expect(report.length, id).toBeGreaterThan(0);
-      for (const [, file, fragment] of report) {
+      for (const [, file = '', fragment = ''] of report) {
         expect(existsSync(new URL(`../${file}`, import.meta.url)), file).toBe(true);
-        const headings = [...fromRepo(file).matchAll(/^#+ (.+?)(?: \{[^}]*\})?$/gm)].map(([, h]) => anchor(h));
+        const headings = [...fromRepo(file).matchAll(/^#+ (.+?)(?: \{[^}]*\})?$/gm)].map(([, h = '']) => anchor(h));
         expect(headings, `${file}#${fragment}`).toContain(fragment);
       }
     }
