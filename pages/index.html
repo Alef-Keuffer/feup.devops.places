@@ -1,0 +1,99 @@
+<!doctype html>
+<!-- Grader panel (ADR-0014 decision 8). .github/workflows/pages.yml deploys this directory and adds api/ from openapi.yaml. -->
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Places grader panel</title>
+  <style>
+    :root { color-scheme: light dark; --fg: #1f2328; --bg: #fff; --muted: #59636e; --line: #d1d9e0; --link: #0969da; }
+    @media (prefers-color-scheme: dark) { :root { --fg: #f0f6fc; --bg: #0d1117; --muted: #9198a1; --line: #3d444d; --link: #4493f8; } }
+    body { margin: 0 auto; max-width: 72rem; padding: 1rem; font: 16px/1.5 system-ui, sans-serif; color: var(--fg); background: var(--bg); }
+    a { color: var(--link); }
+    section { border-top: 1px solid var(--line); padding: .5rem 0 1rem; }
+    h2 { margin: .5rem 0 .25rem; font-size: 1.15rem; }
+    .claim { margin: .25rem 0; }
+    .report, .intro { color: var(--muted); }
+    iframe { width: 100%; height: 70vh; border: 1px solid var(--line); }
+    ul { margin: .25rem 0; padding-left: 1.25rem; }
+  </style>
+</head>
+<body>
+  <h1>Places grader panel</h1>
+  <p class="intro">Group 5, Places. This page shows the live views the report cannot. The report's <a href="https://github.com/Alef-Keuffer/feup.devops.places/blob/main/report/9-references-and-appendix.md#rubric-evidence">Rubric evidence appendix</a> maps all twenty rubric items to their evidence. The links into the observability host ask for the login given in the Moodle submission text.</p>
+
+  <section id="o1">
+    <h2>O1 · Application metrics and dashboard</h2>
+    <p class="claim">Prometheus scrapes both Places replicas, and the Overview dashboard shows their request rate, error rate and p95 latency.</p>
+    <iframe src="https://observability.16-170-80-134.sslip.io/public-dashboards/2398b82aba1cd004e8066e3d955395d3" title="Places Overview, shared dashboard" loading="lazy"></iframe><!-- gitleaks:allow (a public URL by design) -->
+    <ul>
+      <li><a href="https://observability.16-170-80-134.sslip.io/public-dashboards/2398b82aba1cd004e8066e3d955395d3">Shared Overview, no login</a> (open it here if the frame stays empty)</li><!-- gitleaks:allow -->
+      <li><a href="https://observability.16-170-80-134.sslip.io/d/places-overview">Overview in Grafana</a> (login)</li>
+      <li><a href="https://observability.16-170-80-134.sslip.io/prometheus/targets">Prometheus scrape targets</a> (login)</li>
+    </ul>
+    <p class="report">Report: <a href="https://github.com/Alef-Keuffer/feup.devops.places/blob/main/report/7-observability.md#o1-application-metrics-and-dashboard">O1: application metrics and dashboard</a></p>
+  </section>
+
+  <section id="o2">
+    <h2>O2 · Log aggregation with a correlation id</h2>
+    <p class="claim">Request trace shows one request's logs and trace side by side, from its X-Correlation-Id.</p>
+    <ul>
+      <li><a href="https://observability.16-170-80-134.sslip.io/d/places-request-trace">Request trace in Grafana</a> (login; append <code>?var-correlation_id=&lt;id&gt;</code> to open one request)</li>
+    </ul>
+    <p class="report">Report: <a href="https://github.com/Alef-Keuffer/feup.devops.places/blob/main/report/7-observability.md#o2-log-aggregation-with-a-correlation-id">O2: log aggregation with a correlation id</a></p>
+  </section>
+
+  <section id="r1">
+    <h2>R1 · A broker outage does not stop Bookings</h2>
+    <p class="claim">During a broker outage, Bookings still succeed, and the outbox holds their messages until the broker returns.</p>
+    <ul>
+      <li>The Overview above: <em>R1 · Outbox Pending Depth</em> and <em>R1 · RabbitMQ Connection</em></li>
+      <li><a href="https://observability.16-170-80-134.sslip.io/d/places-overview">Overview in Grafana</a> (login)</li>
+    </ul>
+    <p class="report">Report: <a href="https://github.com/Alef-Keuffer/feup.devops.places/blob/main/report/6-resilience.md#r1-a-broker-outage-does-not-stop-bookings">R1: a broker outage does not stop Bookings</a></p>
+  </section>
+
+  <section id="r2">
+    <h2>R2 · Losing one replica does not stop Places</h2>
+    <p class="claim">Two Places replicas run behind one load balancer, so requests keep succeeding while one is down.</p>
+    <ul>
+      <li>The Overview above: <em>R2 · Replicas Up</em></li>
+      <li><a href="https://observability.16-170-80-134.sslip.io/prometheus/targets">Prometheus scrape targets</a> (login)</li>
+    </ul>
+    <p class="report">Report: <a href="https://github.com/Alef-Keuffer/feup.devops.places/blob/main/report/6-resilience.md#r2-losing-one-replica-does-not-stop-places">R2: losing one replica does not stop Places</a></p>
+  </section>
+
+  <section id="i2">
+    <h2>I2 · OpenAPI specification</h2>
+    <p class="claim">One OpenAPI 3.1 document, openapi.yaml, describes Places' REST API, and Redocly builds these docs from it.</p>
+    <ul>
+      <li><a href="api/">API docs</a></li>
+      <li><a href="https://github.com/Alef-Keuffer/feup.devops.places/blob/main/openapi.yaml"><code>openapi.yaml</code></a></li>
+    </ul>
+    <p class="report">Report: <a href="https://github.com/Alef-Keuffer/feup.devops.places/blob/main/report/4a-service-apis-rest.md#rest-api">REST API</a></p>
+  </section>
+
+  <section id="i6">
+    <h2>I6 · Asynchronous messaging</h2>
+    <p class="claim">Places publishes Booking messages and consumes Event cancelled through Group 4's shared RabbitMQ broker.</p>
+    <ul>
+      <li>The Overview above: the <em>I6 · Messaging</em> row</li>
+    </ul>
+    <p class="report">Report: <a href="https://github.com/Alef-Keuffer/feup.devops.places/blob/main/report/4c-integration.md#messages-through-the-shared-broker-i6">Messages through the shared broker (I6)</a></p>
+  </section>
+
+  <section id="i7">
+    <h2>I7 · Continuous integration</h2>
+    <p class="claim">Every push and pull request runs the typecheck, OpenAPI lint, tests with a coverage gate, Docker build and secret scan.</p>
+    <p><a href="https://github.com/Alef-Keuffer/feup.devops.places/actions/workflows/ci.yml?query=branch%3Amain"><img src="https://github.com/Alef-Keuffer/feup.devops.places/actions/workflows/ci.yml/badge.svg" alt="CI status"></a></p>
+    <p class="report">Report: <a href="https://github.com/Alef-Keuffer/feup.devops.places/blob/main/report/4c-integration.md#continuous-integration-i7">Continuous integration (I7)</a></p>
+  </section>
+
+  <section id="g1">
+    <h2>G1 · End-to-end scenario</h2>
+    <p class="claim">A daily workflow rehearses the end-to-end scenario against production and the other groups' deployments.</p>
+    <p><a href="https://github.com/Alef-Keuffer/feup.devops.places/actions/workflows/demo-smoke.yml"><img src="https://github.com/Alef-Keuffer/feup.devops.places/actions/workflows/demo-smoke.yml/badge.svg" alt="Production Demo Smoke status"></a></p>
+    <p class="report">Report: <a href="https://github.com/Alef-Keuffer/feup.devops.places/blob/main/report/4c-integration.md#end-to-end-scenario-g1">End-to-end scenario (G1)</a></p>
+  </section>
+</body>
+</html>
