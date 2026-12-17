@@ -101,13 +101,18 @@ require_stack() {
   done
 }
 
+# parse_response OUTPUT: sets STATUS and BODY from curl output whose last line is -w '\n%{http_code}'.
+parse_response() {
+  STATUS=${1##*$'\n'}
+  BODY=${1%$'\n'*}
+}
+
 # call METHOD URL [CURL_ARGS...]: sets STATUS and BODY from the response; fails when nothing answers.
 call() {
   local method=$1 url=$2 out
   shift 2
   out=$(curl -s --max-time 10 -X "$method" -w '\n%{http_code}' "$@" "$url") || die "$method $url: no response"
-  STATUS=${out##*$'\n'}
-  BODY=${out%$'\n'*}
+  parse_response "$out"
 }
 
 # expect METHOD URL STATUS BODY [CURL_ARGS...]: fails loudly unless the response has STATUS and its body contains BODY.
@@ -209,9 +214,9 @@ present_pause() {
 
 # --- R1 on production (ADR-0014 decision 7): an iptables rule cuts only Places off Amazon MQ.
 
-# The remote half of r1, run by bash on the production host in the deploy checkout: block, unblock,
+# The remote half of r1 and r2, run by bash on the production host in the deploy checkout: block, unblock,
 # call METHOD PATH [BODY [CORRELATION_ID]] against the internal listener through Nginx,
-# replica NAME METHOD PATH against one replica's internal listener, or sql STATEMENT.
+# replica NAME METHOD PATH against one replica's internal listener, sql STATEMENT, or compose ARGS...
 # The rule sits in DOCKER-USER, which sees only container traffic, and matches only the addresses of
 # places-1 and places-2 towards the broker's port 5671, so the host and any other container keep the broker.
 IFS= read -r -d '' PROD_REMOTE <<'REMOTE' || true
@@ -239,9 +244,10 @@ case $1 in
   call|replica)
     # Nginx round-robins the replicas, so a check that must hold on each one asks it directly on :3001.
     if [ "$1" = call ]; then target=$(docker compose ps -q nginx):8081; else target=$2:3001; shift; fi
-    addr=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}' "${target%:*}" | awk '{ print $1 }')
+    addr=$(ips "${target%:*}" | cut -d , -f 1)
     curl -s --max-time 10 -X "$2" -w '\n%{http_code}' -H 'X-Service-Name: events' -H 'Content-Type: application/json' \
       ${4:+-d "$4"} ${5:+-H "X-Correlation-Id: $5"} "http://$addr:${target##*:}$3" ;;
+  compose) shift; docker compose "$@" ;;
   sql) docker compose exec -T postgres sh -c 'psql -qAt -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"' <<<"$2" ;;
   *) echo "unknown action $1" >&2; exit 2 ;;
 esac
@@ -259,8 +265,7 @@ on_prod() {
 prod_call() {
   local out
   out=$(on_prod call "$@") || die "$1 $2 on $PROD_SSH: no response"
-  STATUS=${out##*$'\n'}
-  BODY=${out%$'\n'*}
+  parse_response "$out"
 }
 # prod_expect METHOD PATH STATUS [BODY [CORRELATION_ID]]: fails loudly unless the response has STATUS.
 prod_expect() {
@@ -274,8 +279,7 @@ prod_expect() {
 replica_get() {
   local out
   out=$(on_prod replica "$2" GET "$1") || die "GET $1 on $2 ($PROD_SSH): no response"
-  STATUS=${out##*$'\n'}
-  BODY=${out%$'\n'*}
+  parse_response "$out"
 }
 prod_metric() { replica_get /metrics "$2"; printf '%s\n' "$BODY" | awk -v m="$1" '$1 == m { print $2 }'; }
 prod_metric_is() { [ "$(prod_metric "$1" "$3")" = "$2" ]; }
@@ -290,12 +294,12 @@ remove_broker_rule() {
 }
 
 # What r1 still has to undo; each is cleared once done.
-R1_RULE='' R1_BOOKING='' R1_VENUE=''
+R1_RULE_ADDED='' R1_BOOKING='' R1_VENUE=''
 # Undoes r1 on any exit: remove the rule, cancel the Booking so peers that saw BookingConfirmed also get
 # BookingCancelled, give the outbox up to 60 s to publish it, then drop the demo Venue.
 r1_cleanup() {
   local unblocked=no i
-  if [ -n "$R1_RULE" ]; then remove_broker_rule && unblocked=yes; else unblocked=yes; fi
+  if [ -n "$R1_RULE_ADDED" ]; then remove_broker_rule && unblocked=yes; else unblocked=yes; fi
   if [ -n "$R1_BOOKING" ]; then
     echo "  cancelling Booking $R1_BOOKING"
     [ "$(on_prod call DELETE "/bookings/$R1_BOOKING" | tail -n 1)" = 204 ] ||
@@ -319,13 +323,13 @@ step_r1() {
   R1_VENUE=$venue
   on_prod sql "INSERT INTO venue (id, venue_manager_id, name, street, postal_code, city, latitude, longitude,
                    capacity, area, price_per_day, type, images, equipment, rooms)
-VALUES ('$venue', '$(uuid)', 'Demo outage hall', 'Rua do Demo 1', '4000-001', 'Porto', 41.15, -8.61,
+VALUES ('$venue', '$(uuid)', 'Demo outage venue', 'Rua do Demo 1', '4000-001', 'Porto', 41.15, -8.61,
         100, 250, 500.00, 'auditorium', '[]', '[]', '[]');" >/dev/null || die "could not insert a demo Venue on $PROD_SSH"
   # The rule must go whatever ends the step: a failed check, Ctrl-C, or a terminal closing.
   trap r1_cleanup EXIT
   trap 'exit 130' INT TERM HUP
   echo "  sudo iptables -I DOCKER-USER ... --dport 5671 -j DROP (on $PROD_SSH)"
-  R1_RULE=1
+  R1_RULE_ADDED=1
   on_prod block | sed 's/^/  /' || die "could not add the DOCKER-USER rule on $PROD_SSH"
   # amqplib notices a silent broker after missing two heartbeats; Amazon MQ proposes 60 s.
   # Each replica misses its own heartbeats, so one can notice up to a heartbeat after the other.
@@ -343,7 +347,7 @@ VALUES ('$venue', '$(uuid)', 'Demo outage hall', 'Rua do Demo 1', '4000-001', 'P
   echo "  Grafana: $PROD_GRAFANA_URL/d/places-overview"
   present_pause 'The booking committed and waits in the outbox. Remove the rule and watch it drain.'
   remove_broker_rule || exit 1
-  R1_RULE=''
+  R1_RULE_ADDED=''
   until_true 120 'the outbox to flush' every_replica prod_metric_is places_outbox_pending 0
   until_true 60 '/health/ready of every replica to report RabbitMQ up' every_replica prod_rabbitmq_is up
   until_true 30 'places_rabbitmq_connected to be 1 on every replica' every_replica prod_metric_is places_rabbitmq_connected 1
@@ -367,9 +371,7 @@ require_places_host() {
 }
 
 # prod_compose ARGS...: runs docker compose in the production checkout on the EC2 host, over ssh.
-prod_compose() {
-  prod_ssh "cd $PROD_DIR && COMPOSE_FILE=docker-compose.yml:docker-compose.prod.yml docker compose $(printf '%q ' "$@")"
-}
+prod_compose() { on_prod compose "$@"; }
 
 # Fails, before r2 stops anything, unless the EC2 host answers over ssh and runs both replicas.
 require_prod_replicas() {

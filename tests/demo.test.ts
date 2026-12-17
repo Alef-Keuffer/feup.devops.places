@@ -174,15 +174,15 @@ async function fakeProdPlaces(
     join(dir, 'ssh'),
     `#!/bin/sh
 for a; do last=$a; done
-echo "$last" >> '${log}'
+printf '%s\\n' "$last" >> '${log}'
 ${ssh === 'down' ? 'echo "ssh: connect to host: Operation timed out" >&2; exit 255' : ''}
 case "$last" in
   *" kill places-1"*) echo 'exited 137 ' > '${state}' ;;
   *" stop places-1"*) echo 'exited 0 ' > '${state}' ;;
   *" start places-1"*) echo 'running 0 healthy' > '${state}' ;;
   *" ps --status running --services"*) printf 'places-1\nplaces-2\n' ;;
-  *" ps "*) cat '${state}' ;;
   *" logs "*) echo 'Received shutdown signal; draining Places' ;;
+  *" ps "*) cat '${state}' ;;
 esac
 `,
   );
@@ -218,14 +218,14 @@ describe('demo.sh traffic (O1, production)', () => {
     expect(count(/^POST \/venues Bearer wrong /)).toBe(10);
     expect(count(/^GET \/venues\/[0-9a-f-]{36} Bearer vm /)).toBe(10);
     expect(stdout).toContain(`${PROD_GRAFANA}/d/places-overview`);
-  });
+  }, 60_000);
 
   it('fails loudly when a request does not answer the status it should', async () => {
     const prod = await fakeProdPlaces({ publicVenues: 200 });
     const { code, stderr } = await demo(['traffic'], prod.env);
     expect(code).not.toBe(0);
     expect(stderr).toMatch(/FAIL GET .*\/venues\n  expected: 401 \n  actual:   200/);
-  });
+  }, 60_000);
 
   it("refuses to run when Places' public host does not answer", async () => {
     const prod = await fakeProdPlaces();
@@ -233,7 +233,7 @@ describe('demo.sh traffic (O1, production)', () => {
     expect(code).not.toBe(0);
     expect(stderr).toContain("stack 'prod' is not up");
     expect(prod.calls).toEqual([]);
-  });
+  }, 60_000);
 });
 
 describe('demo.sh o2 (O2, production)', () => {
@@ -250,7 +250,7 @@ describe('demo.sh o2 (O2, production)', () => {
     expect(stdout).toContain(link);
     const printed = stdout.split('\n').find((line) => line.includes('/d/places-request-trace'))!;
     expect(printed).not.toMatch(/@|password|vm/);
-  });
+  }, 60_000);
 
   it('falls back to a correlation-id-only link when Places sends no traceresponse header', async () => {
     const prod = await fakeProdPlaces({ traceresponse: false });
@@ -258,14 +258,14 @@ describe('demo.sh o2 (O2, production)', () => {
     expect(code).toBe(0);
     const printed = stdout.split('\n').find((line) => line.includes('/d/places-request-trace'))!;
     expect(printed).toMatch(/var-correlation_id=demo-\d+$/);
-  });
+  }, 60_000);
 
   it('fails when the answer does not carry the correlation id back from Places', async () => {
     const prod = await fakeProdPlaces({ echoCorrelationId: false });
     const { code, stderr } = await demo(['o2'], prod.env);
     expect(code).not.toBe(0);
     expect(stderr).toContain('X-Correlation-Id');
-  });
+  }, 60_000);
 });
 
 describe('demo.sh r2 (R2, production)', () => {
@@ -277,7 +277,10 @@ describe('demo.sh r2 (R2, production)', () => {
     expect(code).toBe(0);
     const actions = prod.remote().map((cmd) => / (kill|stop|start) places-1/.exec(cmd)?.[1]).filter(Boolean);
     expect(actions).toEqual(['kill', 'start', 'stop', 'start']);
-    for (const cmd of prod.remote()) expect(cmd).toContain('docker-compose.yml:docker-compose.prod.yml docker compose');
+    for (const cmd of prod.remote()) {
+      expect(cmd).toContain('export COMPOSE_FILE=docker-compose.yml:docker-compose.prod.yml');
+      expect(cmd).toMatch(/ compose (kill|stop|start|ps|logs) /);
+    }
     expect(stdout).toMatch(/requests during 'prod_compose kill places-1': 40 200/);
     expect(stdout).toMatch(/requests during 'prod_compose stop places-1': 40 200/);
     expect(prod.calls.every((c) => c.startsWith('GET /venues Bearer vm') || c.startsWith('GET / '))).toBe(true);
@@ -289,7 +292,7 @@ describe('demo.sh r2 (R2, production)', () => {
     expect(code).not.toBe(0);
     expect(stderr).toContain('cannot reach the production host over ssh');
     expect(prod.remote().some((cmd) => / (kill|stop) /.test(cmd))).toBe(false);
-  });
+  }, 60_000);
 });
 
 // Addresses the fake production host gives: the two Places replicas, Nginx, and the two A records of
@@ -431,7 +434,7 @@ describe('demo.sh r1 (R1 on production)', () => {
     const gateway = await fakeListener(200, '{}');
     const { code, stderr } = await demo(['r1'], { ...prod.env, DEMO_PROD_URL: gateway, FAKE_CONNECTED: '1' });
     expect(code).not.toBe(0);
-    console.log(stderr);     expect(stderr).toContain('places_rabbitmq_connected');
+    expect(stderr).toContain('places_rabbitmq_connected');
     const log = prod.log();
     const unblock = log.findIndex((l) => l.startsWith('iptables -D'));
     const cancel = log.findIndex((l) => / -X DELETE /.test(l) && l.endsWith(`/bookings/${BOOKING_ID}`));

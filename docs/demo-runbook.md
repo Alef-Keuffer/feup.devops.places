@@ -119,9 +119,8 @@ If the script fails with Grafana's `Dashboard is already public` message, the Ov
 
 ### 4. Dashboards and browser tabs — open T-15 min
 
-- [ ] **Production Grafana Places Overview:** `https://observability.16-170-80-134.sslip.io/d/places-overview`, logged in through the observability gate (O1 panels for `traffic` and R2 for `r2`). `o2` prints its own Request trace link on the same host.
-- [ ] **Local Grafana Places Overview:** `http://localhost:3000/d/places-overview` (R1 panels).
-- [ ] **Prometheus:** `http://localhost:9090` (optional scrape backup for O1).
+- [ ] **Production Grafana Places Overview:** `https://observability.16-170-80-134.sslip.io/d/places-overview`, logged in through the observability gate (O1 panels for `traffic`, R1 for `r1` and R2 for `r2`). `o2` prints its own Request trace link on the same host.
+- [ ] **Prometheus:** `https://observability.16-170-80-134.sslip.io/prometheus/` (optional scrape backup for O1).
 - [ ] **RabbitMQ Management UI:** `http://localhost:15672` (optional broker view for `places`, `events`, and `g5.event-cancelled`).
 - [ ] **OpenAPI / Swagger UI:** `http://localhost:8080/docs` and `openapi.yaml` open in the editor (for I2).
 - [ ] **Delivery 2 Report PDF:** open at the A1 architecture diagram (for `diagram`).
