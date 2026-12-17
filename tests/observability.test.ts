@@ -1,12 +1,14 @@
 import { Writable } from 'node:stream';
-import type { Request } from 'express';
+import { context, trace } from '@opentelemetry/api';
+import { node, tracing } from '@opentelemetry/sdk-node';
+import type { Request, Response } from 'express';
 import type pg from 'pg';
 import pino from 'pino';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { insertOutboxMessage } from '../src/bookings/outbox.js';
 import { readCorrelationId } from '../src/bookings/routes.js';
 import { configureLogger, createLogger, logger, requestLogger, withRequestLogContext } from '../src/logger.js';
-import { metricsPayload, setOutboxPending, setRabbitmqConnected } from '../src/metrics.js';
+import { correlationIdMiddleware, metricsPayload, setOutboxPending, setRabbitmqConnected } from '../src/metrics.js';
 import { runServer } from '../src/server.js';
 import { refreshRatingsOnce, sanitizeReviewsUrl } from '../src/workers/refresh-ratings.js';
 
@@ -212,6 +214,55 @@ describe('observability logging', () => {
     } finally {
       configureLogger();
     }
+  });
+
+  it('tags the span active in the correlation middleware with correlation_id so Tempo finds a request trace by its X-Correlation-Id', async () => {
+    const exporter = new tracing.InMemorySpanExporter();
+    const provider = new node.NodeTracerProvider({ spanProcessors: [new tracing.SimpleSpanProcessor(exporter)] });
+    provider.register();
+    try {
+      const req = { get: (name: string) => (name.toLowerCase() === 'x-correlation-id' ? ' trace-me-190 ' : undefined) } as unknown as Request;
+      const res = { setHeader: () => res } as unknown as Response;
+      trace.getTracer('test').startActiveSpan('GET /ping', (span) => {
+        correlationIdMiddleware(req, res, () => {});
+        span.end();
+      });
+      expect(exporter.getFinishedSpans()[0]?.attributes).toMatchObject({ correlation_id: 'trace-me-190' });
+    } finally {
+      await provider.shutdown();
+      trace.disable();
+      context.disable();
+    }
+  });
+
+  it("answers the request's trace in a W3C traceresponse header, so the O2 demo can link straight to its spans", async () => {
+    const exporter = new tracing.InMemorySpanExporter();
+    const provider = new node.NodeTracerProvider({ spanProcessors: [new tracing.SimpleSpanProcessor(exporter)] });
+    provider.register();
+    try {
+      const headers: Record<string, string> = {};
+      const req = { get: () => undefined } as unknown as Request;
+      const res = { setHeader: (name: string, value: string) => ((headers[name.toLowerCase()] = value), res) } as unknown as Response;
+      trace.getTracer('test').startActiveSpan('GET /ping', (span) => {
+        correlationIdMiddleware(req, res, () => {});
+        span.end();
+      });
+      const { traceId, spanId } = exporter.getFinishedSpans()[0]!.spanContext();
+      expect(headers.traceresponse).toBe(`00-${traceId}-${spanId}-01`);
+    } finally {
+      await provider.shutdown();
+      trace.disable();
+      context.disable();
+    }
+  });
+
+  it('sends no traceresponse header when no span is recording the request', () => {
+    const headers: Record<string, string> = {};
+    const req = { get: () => undefined } as unknown as Request;
+    const res = { setHeader: (name: string, value: string) => ((headers[name.toLowerCase()] = value), res) } as unknown as Response;
+    correlationIdMiddleware(req, res, () => {});
+    expect(headers.traceresponse).toBeUndefined();
+    expect(headers['x-correlation-id']).toBeDefined();
   });
 
   it('binds the correlation ID and replica to the request child logger', async () => {

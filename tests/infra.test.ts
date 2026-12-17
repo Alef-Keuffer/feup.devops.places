@@ -122,6 +122,13 @@ describe('E.3 container, Compose, observability, and secrets configuration', () 
     expect(dashboard.panels.some((panel) => panel.type === 'logs' && (panel.targets ?? []).some((t) => (t.expr ?? '').includes('{application="places"}')))).toBe(true);
   });
 
+  it('uses no template variable on the Overview, since its shared (public) dashboard sends $var uninterpolated', () => {
+    const raw = fromRepo('observability/grafana/dashboards/places-overview.json');
+    const dashboard = JSON.parse(raw) as { templating?: { list: unknown[] } };
+    expect(dashboard.templating?.list ?? []).toEqual([]);
+    expect(raw).not.toMatch(/\$\{?[a-z_]/);
+  });
+
   it('groups the messaging counters and gauges under an "I6 · Messaging" Overview row', () => {
     const dashboard = JSON.parse(fromRepo('observability/grafana/dashboards/places-overview.json')) as {
       panels: Array<{ title: string; type: string; gridPos: { y: number }; targets?: Array<{ expr?: string }> }>;
@@ -146,11 +153,56 @@ describe('E.3 container, Compose, observability, and secrets configuration', () 
     expect(rowPanels.every((panel) => panel.title.startsWith('I6 · '))).toBe(true);
   });
 
-  it('prefixes every Overview row and panel title with a rubric ID from the grading rubric', () => {
+  it('provisions a Request trace dashboard that finds the logs and trace of one request from var-correlation_id', () => {
+    type Target = { expr?: string; query?: string; queryType?: string; datasource: { uid: string } };
+    const dashboard = JSON.parse(fromRepo('observability/grafana/dashboards/places-request-trace.json')) as {
+      uid: string;
+      templating: { list: Array<{ name: string; type: string; hide: number; query: string; current: { value: string } }> };
+      panels: Array<{
+        title: string;
+        type: string;
+        targets: Target[];
+        fieldConfig?: { overrides: Array<{ properties: Array<{ id: string; value: Array<{ url: string }> }> }> };
+      }>;
+    };
+    // The URL /d/places-request-trace?var-correlation_id=<id> is what the report and graders use.
+    expect(dashboard.uid).toBe('places-request-trace');
+    expect(dashboard.templating.list).toContainEqual(expect.objectContaining({ name: 'correlation_id', type: 'textbox', hide: 0 }));
+    const panel = (title: string) => dashboard.panels.find((p) => p.title === title);
+
+    expect(panel('O2 · Logs')).toMatchObject({
+      type: 'logs',
+      targets: [{ datasource: { uid: 'loki' }, expr: '{application="places"} |= "$correlation_id"' }],
+    });
+    const matching = panel('O2 · Matching traces');
+    expect(matching).toMatchObject({
+      type: 'table',
+      targets: [{ datasource: { uid: 'tempo' }, queryType: 'traceql', query: '{ span.correlation_id = "$correlation_id" }' }],
+    });
+    // Grafana's traces panel renders only a trace ID lookup, so a click on a Trace ID sets var-trace_id.
+    const links = matching!.fieldConfig!.overrides.flatMap((o) => o.properties.filter((p) => p.id === 'links').flatMap((p) => p.value));
+    expect(links.map((l) => l.url)).toContainEqual(
+      expect.stringMatching(/^\/d\/places-request-trace\?var-correlation_id=\$\{correlation_id\}&var-trace_id=\$\{__value\.raw\}/),
+    );
+    const trace = dashboard.panels.find((p) => p.type === 'traces');
+    expect(trace).toMatchObject({
+      targets: [{ datasource: { uid: 'tempo' }, queryType: 'traceql', query: '$trace_id' }],
+    });
+    // With var-trace_id in the URL the spans draw on load; without it the title says what to click.
+    expect(trace!.title).toMatch(/^O2 · Trace · .*click a trace ID in O2 · Matching traces/i);
+    // Grafana's Tempo backend fails an empty trace ID lookup with a red "trace id is required", and a
+    // hex-only value is looked up as an ID, so the default is a TraceQL search that matches nothing.
+    const traceId = dashboard.templating.list.find((v) => v.name === 'trace_id');
+    expect(traceId).toMatchObject({ type: 'textbox', hide: 2 });
+    expect(traceId!.query).toMatch(/^\{.*\}$/);
+    expect(traceId!.current.value).toBe(traceId!.query);
+  });
+
+  it.each(['places-overview.json', 'places-request-trace.json'])('prefixes every %s row and panel title with a rubric ID from the grading rubric', (file) => {
     const rubricIds = new Set(
       [...fromRepo('docs/project-grading-rubric.md').matchAll(/^- \*\*([A-Z]\d+) \(/gm)].map((match) => match[1]),
     );
-    const dashboard = JSON.parse(fromRepo('observability/grafana/dashboards/places-overview.json')) as {
+    const dashboard = JSON.parse(fromRepo(`observability/grafana/dashboards/${file}`)) as {
       panels: Array<{ title: string; panels?: Array<{ title: string }> }>;
     };
     const titles = dashboard.panels.flatMap((panel) => [panel.title, ...(panel.panels ?? []).map((p) => p.title)]);

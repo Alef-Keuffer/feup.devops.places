@@ -1,5 +1,6 @@
-# Production TLS front for Places (ADR-0013 decision 1, ADR-0011 decision 4).
-# Caddy gets a certificate for each host. PUBLIC_HOST and INTERNAL_HOST come from .env.
+# Production TLS front for Places (ADR-0013 decision 1, ADR-0011 decision 4, ADR-0014 decision 2).
+# Caddy gets a certificate for each host. PUBLIC_HOST, INTERNAL_HOST, OBSERVABILITY_HOST and the
+# observability login (OBSERVABILITY_USER, OBSERVABILITY_PASSWORD_HASH, a bcrypt hash) come from .env.
 
 # Public listener: G4's AWS Gateway (`g5Url`).
 {$PUBLIC_HOST} {
@@ -11,4 +12,36 @@
 	@outsider not remote_ip 51.21.190.127 13.53.98.231
 	respond @outsider 403
 	reverse_proxy nginx:8081
+}
+
+# Observability host: one login before Grafana and the Prometheus UI.
+{$OBSERVABILITY_HOST} {
+	# The shared Overview (ADR-0014 decision 3) needs no login: its page, Grafana's static assets, its query API,
+	# and the app plugin settings Grafana's frontend fetches on every page (a 401 there would prompt for the login).
+	@shared {
+		expression path('/public-dashboards/*', '/public/*', '/api/public/*') || path_regexp('^/api/plugins/[a-z0-9-]+/settings$')
+	}
+	handle @shared {
+		reverse_proxy grafana:3000 {
+			header_up -Authorization
+			# Grafana denies framing everywhere; only the shared page may be framed, by the grader panel on GitHub Pages.
+			header_down -X-Frame-Options
+			header_down Content-Security-Policy "frame-ancestors https://alef-keuffer.github.io"
+		}
+	}
+	handle {
+		basic_auth {
+			{$OBSERVABILITY_USER} {$OBSERVABILITY_PASSWORD_HASH}
+		}
+		# Prometheus keeps its routes at / and builds UI links from --web.external-url (docker-compose.prod.yml).
+		handle_path /prometheus/* {
+			reverse_proxy prometheus:9090
+		}
+		handle {
+			# Grafana would read the gate's Basic header as a Grafana login and refuse it; anonymous Viewer applies instead.
+			reverse_proxy grafana:3000 {
+				header_up -Authorization
+			}
+		}
+	}
 }

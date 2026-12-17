@@ -5,9 +5,8 @@ cd "$(dirname "$0")/.."
 
 usage() {
   cat <<'HELP'
-Usage: ./scripts/present.sh [--local | --full] [--from STEP] [-d] [--preview]
-  default    Live production booking and cancellation, then local resilience and observability
-  --local    Local resilience and observability only
+Usage: ./scripts/present.sh [--full] [--from STEP] [-d] [--preview]
+  default    Live production booking, cancellation, broker outage, replica failure and observability
   --full     All steps in demo.sh plan order
   --from     Start at the named step in the selected programme
   -d         Disable simulated typing. Commands still run.
@@ -25,10 +24,10 @@ cue() {
     openapi) echo 'Compare the live responses with Swagger and run the two endpoints chosen.' ;;
     security) echo 'Same venue, three callers. Watch for 401, 403 and 201.' ;;
     event) echo 'Send EventCancelled and check the booking list before and after.' ;;
-    r1) echo 'Stop local RabbitMQ. Can we still confirm a booking?' ;;
-    r2) echo 'Kill one local replica under load, then compare a graceful stop.' ;;
-    traffic) echo 'Open Grafana. Watch request rate, errors and p95 latency as traffic arrives.' ;;
-    o2) echo 'Follow one booking from database write to publication in Loki.' ;;
+    r1) echo 'Cut production Places off the broker. Can we still confirm a booking?' ;;
+    r2) echo 'Kill one production replica under load over ssh, then compare a graceful stop.' ;;
+    traffic) echo 'Open production Grafana. Watch request rate, errors and p95 latency as traffic arrives.' ;;
+    o2) echo 'Follow one production request to its log line and its trace.' ;;
     ci) echo 'Show both CI outcomes, scan history for secrets and show the merged work.' ;;
     diagram) echo 'Open Figure 3. Show Nginx, both Places replicas and PostgreSQL on the local stack.' ;;
     data) echo 'Compare a Reviews rating with the copy served by Places.' ;;
@@ -44,7 +43,6 @@ typing=yes
 start=''
 while [ "$#" -gt 0 ]; do
   case "$1" in
-    --local) mode=local ;;
     --full) mode=full ;;
     --preview) preview=yes ;;
     -d) typing=no ;;
@@ -59,7 +57,6 @@ plan=$(./scripts/demo.sh plan)
 case "$mode" in
   full) steps=$(echo "$plan" | awk 'NR > 1 {print $1}') ;;
   short) steps='scenario r1 r2 traffic o2' ;;
-  local) steps='r1 r2 traffic o2' ;;
 esac
 if [ -n "$start" ]; then
   steps=$(printf '%s\n' $steps | awk -v first="$start" '$1 == first {show=1} show')

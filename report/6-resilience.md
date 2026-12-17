@@ -1,13 +1,13 @@
 # Resilience patterns
 
-Places must keep taking Bookings when something it depends on fails. We implement two patterns, each against a different failure: the outbox against the loss of the message broker (R1), and two replicas behind a proxy against the loss of one Places process (R2). Both can be shown on one laptop with `docker compose up`.
+Places must keep taking Bookings when something it depends on fails. We implement two patterns, each against a different failure: the outbox against the loss of the message broker (R1), and two replicas behind a proxy against the loss of one Places process (R2). Both run on one laptop with `docker compose up`, and both demos run on production (ADR-0014).
 
 | | R1 | R2 |
 |------------------|-----------------------------------------|-----------------------------------------|
 | Pattern | Transactional outbox, publisher confirms, reconnection with backoff | Two replicas behind Nginx, with failover, probes and graceful shutdown |
-| Failure | RabbitMQ is down | One replica stops or crashes |
+| Failure | The broker is unreachable | One replica stops or crashes |
 | Pointer | `src/messaging/outbox-relay.ts`, `src/messaging/rabbitmq.ts`, `src/bookings/outbox.ts`, `src/health.ts` | `docker-compose.yml`, `nginx/nginx.conf`, `src/server.ts`, `src/health.ts` |
-| Demo | `docker compose stop rabbitmq` | `docker kill places-1`, `docker stop places-1` |
+| Demo | `scripts/demo.sh r1`: an `iptables` rule on the production host | `./scripts/demo.sh r2`: over ssh, `docker compose kill places-1`, then `stop` |
 
 : The two resilience patterns. \label{tab:resilience}
 
@@ -31,7 +31,9 @@ The message is written to the `outbox` table in the same PostgreSQL transaction 
 
 Two limits. A confirm means the broker accepted the message on the `places` exchange, not that a queue received it: Places does not publish with `mandatory`, so with no queue bound the broker drops the message and still confirms it [@rabbitmq-confirms]^["For unroutable messages, the broker will issue a confirm once the exchange verifies a message won't route to any queue (returns an empty list of queues)."]. In the shared deployment Billing's queue is bound (L7 in Open points). And if Places stops between the confirm and marking the row, the message is sent twice, which is why consumers deduplicate by Booking id.
 
-**Demo.** Stop RabbitMQ (`docker compose stop rabbitmq`), then send `POST localhost:8081/bookings` with `X-Service-Name: events`: it answers `201`, `/metrics` shows `places_outbox_pending 1` and `places_rabbitmq_connected 0`, and `/health/ready` answers `200` with `"rabbitmq":"degraded"`. After `docker compose start rabbitmq` the gauge goes back to `1` and `places_outbox_pending` to `0`. The dashboard panels *R1 · Outbox Pending Depth* and *R1 · RabbitMQ Connection* show the same.
+**Demo.** The demo runs on production, where the broker is Group 4's Amazon MQ, which every group uses. Stopping it would break every group's demo, so `scripts/demo.sh r1` cuts off only Places instead (ADR-0014 decision 7). Over ssh it inserts one rule at the top of the host's `DOCKER-USER` chain. The rule drops TCP from the addresses of `places-1` and `places-2` to the broker's addresses on port 5671. Docker sends only container traffic through `DOCKER-USER`, and the rule matches only those two source addresses, so the host and every other container keep the broker. The rule also drops packets of the open connection, so Places notices the outage only when two heartbeats go missing, up to about two minutes with Amazon MQ's 60 s heartbeat.
+
+`/health/ready` then answers `200` with `"rabbitmq":"degraded"`, and a `POST /bookings` with `X-Service-Name: events` answers `201`. `/metrics` shows `places_outbox_pending 1` and `places_rabbitmq_connected 0`. When the presenter continues, the step deletes every rule it tagged. The gauge returns to `1` and `places_outbox_pending` to `0`, as the panels *R1 · Outbox Pending Depth* and *R1 · RabbitMQ Connection* show on production Grafana. A shell `trap` removes the rule on a normal exit, a failed check, Ctrl-C and a closed terminal. The step then cancels its Booking and deletes its demo Venue.
 
 ## R2: losing one replica does not stop Places
 
@@ -47,10 +49,10 @@ Two replicas are the least that survive losing one [@newman2021, ch. 12]^["Havin
 
 Prometheus scrapes each replica directly (`observability/prometheus/prometheus.yml`), not through Nginx, because counters read through a load balancer would jump between processes.
 
-Limits. `docker kill` is a manual stop, so Docker does not apply `restart: on-failure` to it and the replica stays down until `docker start places-1`; Places stays available through the failover, not through a restart, and we do not claim self-healing. Both replicas share one PostgreSQL and one RabbitMQ, which are single points of failure that R2 does not cover.
+Limits. `docker kill` is a manual stop, so Docker applies neither `restart: on-failure` (local) nor `restart: unless-stopped` (production) to it, and the replica stays down until `docker start places-1`; Places stays available through the failover, not through a restart, and we do not claim self-healing. Both replicas share one PostgreSQL and one RabbitMQ, which are single points of failure that R2 does not cover.
 
-**Demo.** With the system up, run a request loop (`for i in $(seq 1 120); do curl -s -o /dev/null -w "%{http_code}\n" -H "Authorization: Bearer $TOKEN" localhost:8080/venues; sleep 0.25; done | sort | uniq -c`) and, meanwhile:
+**Demo.** On production, `./scripts/demo.sh r2` sends 40 requests, 0.1 s apart, to `GET /venues` on the public host `https://places.16-170-80-134.sslip.io` with a Venue Manager's token. Meanwhile it runs Docker Compose on the EC2 host over ssh:
 
-1. `docker kill places-1`: every request answers `200`, and `docker logs places-2` shows `Acquired outbox relay leader advisory lock`. Then `docker start places-1`.
-2. `docker stop places-1`: every request answers `200`, the log shows `Received shutdown signal; draining Places`, and the container exits `0`.
-3. In the *O1 · Request Rate (req/s)* panel, which splits by replica, the stopped replica's line drops to zero and the other's rises.
+1. `docker compose kill places-1`: every request answers `200`, and the container exits `137`. `docker compose logs places-2` shows `Acquired outbox relay leader advisory lock`. The script then starts `places-1` and waits until it is healthy.
+2. `docker compose stop places-1`: every request answers `200`, the log shows `Received shutdown signal; draining Places`, and the container exits `0`. The script starts `places-1` again.
+3. In the production *O1 · Request Rate (req/s)* panel, which splits by replica, the stopped replica's line drops to zero and the other's rises.

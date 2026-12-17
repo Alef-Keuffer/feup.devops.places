@@ -1,6 +1,6 @@
 # Multi-replica HA behind dual-port Nginx, degraded readiness, and Loki log aggregation
 
-> **Status:** Accepted (2026-12-09). Amended 2026-12-16 in decision 1 (R2): production restart policy.
+> **Status:** Accepted (2026-12-09). Amended 2026-12-16 in decision 1 (R2): production restart policy. Amended by [ADR-0014](./0014-observability-runs-in-production.md) (2026-12-16): the O1, O2, R1 and R2 demos run on production, not the local stack.
 
 To satisfy Delivery 2 resilience (**R1**, **R2**) and observability (**O1**, **O2**) criteria cleanly without depending on external peers during failure-injection demos, Places runs two replicas behind a dual-port Nginx reverse proxy with PostgreSQL advisory-lock outbox leader failover, keeps `/health/ready` returning `200` (degraded) during RabbitMQ outages so outbox buffering remains reachable, and ships structured JSON logs with `X-Correlation-Id` directly to Loki alongside Prometheus metrics in Grafana.
 

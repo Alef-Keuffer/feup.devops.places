@@ -1,8 +1,10 @@
-# Production override (ADR-0013 decision 1): PostgreSQL, two Places replicas, Nginx and Caddy.
+# Production override (ADR-0013 decision 1, ADR-0014 decision 1): PostgreSQL, two Places replicas,
+# Nginx, Caddy, and the same Prometheus, Loki, Tempo and Grafana services as the local stack.
 #   docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d
-# An override cannot delete base services, so the local broker and the observability stack
-# move to the `local-only` profile, which production never enables.
-# Only Caddy publishes ports: the internal listener is reachable only through Caddy's allowlist.
+# An override cannot delete base services, so the local broker moves to the `local-only` profile,
+# which production never enables: production uses Group 4's Amazon MQ.
+# Only Caddy publishes ports: the internal listener is reachable only through Caddy's allowlist,
+# and the observability host only through Caddy's login (ADR-0014 decision 2).
 
 x-places-prod: &places-prod
   # A graceful shutdown exits 0, which on-failure never restarts, so a host reboot left both replicas down (#200).
@@ -10,11 +12,13 @@ x-places-prod: &places-prod
   environment:
     RABBITMQ_URL: ${PROD_RABBITMQ_URL}
     REVIEWS_URL: ${PROD_REVIEWS_URL}
-    LOKI_URL: ""
-    OTEL_EXPORTER_OTLP_ENDPOINT: ""
   depends_on: !override
     postgres:
       condition: service_healthy
+    loki:
+      condition: service_started
+    tempo:
+      condition: service_started
 
 services:
   postgres:
@@ -32,6 +36,9 @@ services:
     environment:
       PUBLIC_HOST: ${PUBLIC_HOST}
       INTERNAL_HOST: ${INTERNAL_HOST}
+      OBSERVABILITY_HOST: ${OBSERVABILITY_HOST}
+      OBSERVABILITY_USER: ${OBSERVABILITY_USER}
+      OBSERVABILITY_PASSWORD_HASH: ${OBSERVABILITY_PASSWORD_HASH}
     # IPv4 only: over IPv6, Docker's proxy hides the caller's address and the allowlist refuses G2 and G3.
     ports:
       - "0.0.0.0:80:80"
@@ -42,19 +49,32 @@ services:
       - caddy_config:/config
     depends_on:
       - nginx
+      - grafana
+      - prometheus
 
   rabbitmq:
     profiles: [local-only]
   rabbitmq-init:
     profiles: [local-only]
+
+  # Caddy strips /prometheus before proxying, so Prometheus keeps its routes at / (Grafana's
+  # data source still uses http://prometheus:9090) and builds its UI links from the external URL.
   prometheus:
-    profiles: [local-only]
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --web.external-url=https://${OBSERVABILITY_HOST}/prometheus/
+      - --web.route-prefix=/
+    ports: !reset []
   loki:
-    profiles: [local-only]
+    ports: !reset []
   tempo:
-    profiles: [local-only]
+    ports: !reset []
+  # Anonymous Viewer (base file) is reachable only through Caddy's login, as Grafana publishes no port.
   grafana:
-    profiles: [local-only]
+    environment:
+      GF_SERVER_ROOT_URL: https://${OBSERVABILITY_HOST}/
+    ports: !reset []
 
 volumes:
   caddy_data:

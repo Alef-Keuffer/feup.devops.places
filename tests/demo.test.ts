@@ -1,4 +1,4 @@
-import { execFile, execFileSync } from 'node:child_process';
+import { execFile, execFileSync, spawn } from 'node:child_process';
 import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -17,10 +17,10 @@ const RUNBOOK = [
   ['openapi', 'local', 'I2'],
   ['security', 'local', 'I3'],
   ['event', 'local', 'I6,A4'],
-  ['r1', 'local', 'R1'],
-  ['r2', 'local', 'R2'],
-  ['traffic', 'local', 'O1'],
-  ['o2', 'local', 'O2'],
+  ['r1', 'prod', 'R1'],
+  ['r2', 'prod', 'R2'],
+  ['traffic', 'prod', 'O1'],
+  ['o2', 'prod', 'O2'],
   ['ci', 'local', 'I7,I4,I8'],
   ['diagram', 'local', 'A1'],
   ['data', 'local', 'A3'],
@@ -134,45 +134,352 @@ describe('demo.sh <step>', () => {
   });
 });
 
-/** A fake local stack that answers the requests of the `traffic` step; `publicVenues` is its public `/venues` status. */
-async function fakeTrafficStack(publicVenues = 401): Promise<Record<string, string>> {
-  const internal = await listen((req, res) => {
-    const service = req.headers['x-service-name'];
+/**
+ * Production as the O1, O2 and R2 steps see it: G4's Gateway answers (the `prod` stack is up), and
+ * Places' own public host answers as Places does to the tokens `vm` (venue-manager) and `wrong`
+ * (no venue-manager role), echoing X-Correlation-Id. `publicVenues` is its status for GET /venues
+ * without a token. Every request to Places is logged in `calls` as `<method> <path> <token> <correlation id>`.
+ * A fake `ssh` on PATH plays the EC2 host's `docker compose` for places-1 and logs each remote command.
+ */
+async function fakeProdPlaces(
+  opts: { publicVenues?: number; echoCorrelationId?: boolean; traceresponse?: boolean; ssh?: 'ok' | 'down' } = {},
+) {
+  const { publicVenues = 401, echoCorrelationId = true, traceresponse = true, ssh = 'ok' } = opts;
+  const calls: string[] = [];
+  const places = await listen((req, res) => {
     const path = (req.url ?? '').split('?')[0];
+    const auth = req.headers.authorization ?? '-';
+    const cid = req.headers['x-correlation-id'];
+    calls.push(`${req.method} ${path} ${auth} ${cid ?? '-'}`);
     const status =
-      path === '/health/live' || (path === '/venues' && service === 'events') ? 200 : path === '/bookings' && service === 'tickets' ? 403 : 404;
-    res.writeHead(status, { 'content-type': 'application/json' });
-    res.end(path === '/health/live' ? '{"status":"ok"}' : '{}');
+      req.method === 'GET' && path === '/venues'
+        ? auth === 'Bearer vm' ? 200 : auth === '-' ? publicVenues : 403
+        : req.method === 'POST' && path === '/venues'
+          ? auth === '-' ? 401 : auth === 'Bearer vm' ? 201 : 403
+          : auth === '-' ? 401 : 404;
+    const headers: Record<string, string> = { 'content-type': 'application/json' };
+    if (echoCorrelationId && typeof cid === 'string') headers['x-correlation-id'] = cid;
+    if (traceresponse) headers.traceresponse = `00-${TRACE_ID}-00f067aa0ba902b7-01`;
+    res.writeHead(status, headers);
+    res.end(status === 200 ? '[]' : problem(status));
   });
-  const pub = await listen((req, res) => {
-    res.writeHead(req.url === '/venues' ? publicVenues : 404);
-    res.end('{}');
-  });
-  return { DEMO_LOCAL_INTERNAL_URL: internal, DEMO_LOCAL_PUBLIC_URL: pub };
+  const dir = mkdtempSync(join(tmpdir(), 'fake-ssh-'));
+  tempDirs.push(dir);
+  const log = join(dir, 'log');
+  const state = join(dir, 'state');
+  writeFileSync(log, '');
+  writeFileSync(state, 'running 0 healthy\n');
+  // The remote command is ssh's last argument; demo.sh quotes it with printf %q.
+  writeFileSync(
+    join(dir, 'ssh'),
+    `#!/bin/sh
+for a; do last=$a; done
+printf '%s\\n' "$last" >> '${log}'
+${ssh === 'down' ? 'echo "ssh: connect to host: Operation timed out" >&2; exit 255' : ''}
+case "$last" in
+  *" kill places-1"*) echo 'exited 137 ' > '${state}' ;;
+  *" stop places-1"*) echo 'exited 0 ' > '${state}' ;;
+  *" start places-1"*) echo 'running 0 healthy' > '${state}' ;;
+  *" ps --status running --services"*) printf 'places-1\nplaces-2\n' ;;
+  *" logs "*) echo 'Received shutdown signal; draining Places' ;;
+  *" ps "*) cat '${state}' ;;
+esac
+`,
+  );
+  chmodSync(join(dir, 'ssh'), 0o755);
+  return {
+    calls,
+    /** The remote commands run over ssh, in order. */
+    remote: () => readFileSync(log, 'utf8').trim().split('\n').filter(Boolean),
+    env: {
+      DEMO_PROD_URL: await fakeListener(404, '{}'),
+      DEMO_PROD_PLACES_URL: places,
+      DEMO_PROD_SSH: 'ec2-user@prod.test',
+      DEMO_VENUE_MANAGER_TOKEN: 'vm',
+      DEMO_WRONG_ROLE_TOKEN: 'wrong',
+      PATH: `${dir}:${process.env.PATH}`,
+    },
+  };
 }
 
-describe('demo.sh traffic', () => {
-  it('sends successful and failing requests and points at the Grafana panels', async () => {
-    const { code, stdout } = await demo(['traffic'], await fakeTrafficStack());
-    expect(stdout).toContain('/d/places-overview');
+const PROD_GRAFANA = 'https://observability.16-170-80-134.sslip.io';
+// The W3C Trace Context example trace id.
+const TRACE_ID = '4bf92f3577b34da6a3ce929d0e0e4736';
+
+describe('demo.sh traffic (O1, production)', () => {
+  it("sends successful and failing requests to Places' public host and points at production Grafana", async () => {
+    const prod = await fakeProdPlaces();
+    const { code, stdout } = await demo(['traffic'], prod.env);
     expect(stdout).toContain('PASS traffic');
     expect(code).toBe(0);
-  });
+    const count = (pattern: RegExp) => prod.calls.filter((c) => pattern.test(c)).length;
+    expect(count(/^GET \/venues Bearer vm /)).toBe(30);
+    expect(count(/^GET \/venues - /)).toBe(10);
+    expect(count(/^POST \/venues Bearer wrong /)).toBe(10);
+    expect(count(/^GET \/venues\/[0-9a-f-]{36} Bearer vm /)).toBe(10);
+    expect(stdout).toContain(`${PROD_GRAFANA}/d/places-overview`);
+  }, 60_000);
 
   it('fails loudly when a request does not answer the status it should', async () => {
-    const { code, stderr } = await demo(['traffic'], await fakeTrafficStack(200));
+    const prod = await fakeProdPlaces({ publicVenues: 200 });
+    const { code, stderr } = await demo(['traffic'], prod.env);
     expect(code).not.toBe(0);
     expect(stderr).toMatch(/FAIL GET .*\/venues\n  expected: 401 \n  actual:   200/);
-  });
+  }, 60_000);
+
+  it("refuses to run when Places' public host does not answer", async () => {
+    const prod = await fakeProdPlaces();
+    const { code, stderr } = await demo(['traffic'], { ...prod.env, DEMO_PROD_PLACES_URL: DOWN_URL });
+    expect(code).not.toBe(0);
+    expect(stderr).toContain("stack 'prod' is not up");
+    expect(prod.calls).toEqual([]);
+  }, 60_000);
 });
 
-describe('demo.sh r1 and r2', () => {
-  // Real `docker compose` with an unreachable socket: a cold Docker CLI on a loaded CI runner can exceed the 5 s default timeout.
-  it.each(['r1', 'r2'])('%s stops nothing when this repository\'s Compose stack is not reachable', async (step) => {
-    const stack = await fakeStack(200, '{"status":"ok"}');
-    const { code, stderr } = await demo([step], { ...stack, DOCKER_HOST: 'unix:///nonexistent/docker.sock' });
+describe('demo.sh o2 (O2, production)', () => {
+  it('prints a Request trace link, with no credentials, for the correlation id it just sent and its trace', async () => {
+    const prod = await fakeProdPlaces();
+    const { code, stdout } = await demo(['o2'], prod.env);
+    expect(stdout).toContain('PASS o2');
+    expect(code).toBe(0);
+    const sent = prod.calls.filter((c) => !c.endsWith(' -'));
+    expect(sent).toHaveLength(1);
+    const cid = sent[0]!.split(' ').pop()!;
+    expect(sent[0]).toMatch(/^GET \/venues Bearer vm demo-/);
+    const link = `${PROD_GRAFANA}/d/places-request-trace?var-correlation_id=${cid}&var-trace_id=${TRACE_ID}`;
+    expect(stdout).toContain(link);
+    const printed = stdout.split('\n').find((line) => line.includes('/d/places-request-trace'))!;
+    expect(printed).not.toMatch(/@|password|vm/);
+  }, 60_000);
+
+  it('falls back to a correlation-id-only link when Places sends no traceresponse header', async () => {
+    const prod = await fakeProdPlaces({ traceresponse: false });
+    const { code, stdout } = await demo(['o2'], prod.env);
+    expect(code).toBe(0);
+    const printed = stdout.split('\n').find((line) => line.includes('/d/places-request-trace'))!;
+    expect(printed).toMatch(/var-correlation_id=demo-\d+$/);
+  }, 60_000);
+
+  it('fails when the answer does not carry the correlation id back from Places', async () => {
+    const prod = await fakeProdPlaces({ echoCorrelationId: false });
+    const { code, stderr } = await demo(['o2'], prod.env);
     expect(code).not.toBe(0);
-    expect(stderr).toContain('cannot list the local Compose stack');
+    expect(stderr).toContain('X-Correlation-Id');
+  }, 60_000);
+});
+
+describe('demo.sh r2 (R2, production)', () => {
+  it('kills, then stops, places-1 on the EC2 host over ssh while every request answers 200, and restarts it', async () => {
+    const prod = await fakeProdPlaces();
+    const { code, stdout, stderr } = await demo(['r2'], prod.env);
+    expect(stderr).toBe('');
+    expect(stdout).toContain('PASS r2');
+    expect(code).toBe(0);
+    const actions = prod.remote().map((cmd) => / (kill|stop|start) places-1/.exec(cmd)?.[1]).filter(Boolean);
+    expect(actions).toEqual(['kill', 'start', 'stop', 'start']);
+    for (const cmd of prod.remote()) {
+      expect(cmd).toContain('export COMPOSE_FILE=docker-compose.yml:docker-compose.prod.yml');
+      expect(cmd).toMatch(/ compose (kill|stop|start|ps|logs) /);
+    }
+    expect(stdout).toMatch(/requests during 'prod_compose kill places-1': 40 200/);
+    expect(stdout).toMatch(/requests during 'prod_compose stop places-1': 40 200/);
+    expect(prod.calls.every((c) => c.startsWith('GET /venues Bearer vm') || c.startsWith('GET / '))).toBe(true);
+  }, 60_000);
+
+  it('stops nothing when the EC2 host does not answer over ssh', async () => {
+    const prod = await fakeProdPlaces({ ssh: 'down' });
+    const { code, stderr } = await demo(['r2'], prod.env);
+    expect(code).not.toBe(0);
+    expect(stderr).toContain('cannot reach the production host over ssh');
+    expect(prod.remote().some((cmd) => / (kill|stop) /.test(cmd))).toBe(false);
+  }, 60_000);
+});
+
+// Addresses the fake production host gives: the two Places replicas, Nginx, and the two A records of
+// Amazon MQ's endpoint (as `getent ahostsv4` lists them, one line per socket type).
+const PLACES_IPS = '172.18.0.5,172.18.0.6';
+const BROKER_HOST = 'b-demo.mq.eu-north-1.on.aws';
+const BROKER_IPS = '13.60.1.1,13.60.1.2';
+
+interface FakeProd {
+  env: Record<string, string>;
+  /** The DOCKER-USER rules the fake host holds now, one per line, as `iptables -S` prints them. */
+  rules: () => string[];
+  /** Every iptables and ssh invocation, in order. */
+  log: () => string[];
+}
+
+/**
+ * A fake production host. `ssh` runs the command it is given with bash on this machine, as sshd does
+ * with the login shell, with a PATH holding fake `sudo`, `iptables`, `docker`, `getent` and `curl`.
+ * The fake `iptables` keeps the DOCKER-USER chain in a file. The fake `curl` answers as Places does:
+ * while a DROP rule holds, the broker is degraded and a Booking's message stays in the outbox.
+ * Nginx (172.18.0.4:8081) round-robins reads between places-1 (172.18.0.5) and places-2 (172.18.0.6), whose
+ * internal listeners (:3001) also answer directly. FAKE_DEGRADE=never keeps the broker up whatever the chain
+ * holds; FAKE_LAG=N keeps places-1 connected for its first N reads under the rule, as a replica that has not
+ * yet missed two heartbeats; FAKE_CONNECTED=1 keeps places_rabbitmq_connected at 1 on every replica;
+ * FAKE_BOOKING overrides POST /bookings' status.
+ */
+function fakeProd(): FakeProd {
+  const dir = mkdtempSync(join(tmpdir(), 'demo-prod-'));
+  tempDirs.push(dir);
+  const bin = join(dir, 'bin');
+  const deploy = join(dir, 'deploy');
+  const chain = join(dir, 'chain');
+  const log = join(dir, 'log');
+  execFileSync('mkdir', ['-p', bin, deploy]);
+  writeFileSync(chain, '');
+  writeFileSync(log, '');
+  writeFileSync(join(deploy, '.env'), `PROD_RABBITMQ_URL=amqps://g5-places:s3cret@${BROKER_HOST}:5671\n`);
+  const tool = (dirName: string, name: string, body: string) => {
+    writeFileSync(join(dirName, name), `#!/usr/bin/env bash\n${body}\n`);
+    chmodSync(join(dirName, name), 0o755);
+  };
+  // Local `ssh`: drops options, takes the target, runs the joined command as the remote login shell would.
+  const local = join(dir, 'local');
+  execFileSync('mkdir', ['-p', local]);
+  tool(local, 'ssh', `echo "ssh $*" >> '${log}'
+while [ "\${1#-}" != "$1" ]; do case $1 in -o) shift 2 ;; *) shift ;; esac; done
+[ "$1" = ec2-user@prod.example ] || { echo "ssh: unexpected target $1" >&2; exit 255; }
+shift
+cd && PATH='${bin}':$PATH exec bash -c "$*"`);
+  tool(bin, 'sudo', `[ "$1" = -n ] && shift; exec "$@"`);
+  tool(bin, 'iptables', `echo "iptables $*" >> '${log}'
+case "$1 $2" in
+  "-I DOCKER-USER") shift 2; echo "-A DOCKER-USER $*" > '${chain}.new'; cat '${chain}' >> '${chain}.new'; mv '${chain}.new' '${chain}' ;;
+  "-D DOCKER-USER") shift 2; grep -vxF -e "-A DOCKER-USER $*" '${chain}' > '${chain}.new' || true; mv '${chain}.new' '${chain}' ;;
+  "-S DOCKER-USER") echo "-N DOCKER-USER"; cat '${chain}' ;;
+  *) echo "iptables: unexpected $*" >&2; exit 2 ;;
+esac`);
+  tool(bin, 'getent', `[ "$1 $2" = "ahostsv4 ${BROKER_HOST}" ] || exit 2
+for ip in 13.60.1.2 13.60.1.1; do for t in STREAM DGRAM RAW; do echo "$ip      $t \${2}"; done; done`);
+  tool(bin, 'docker', `case "$*" in
+  "inspect -f "*" places-1 places-2") echo 172.18.0.5; echo 172.18.0.6 ;;
+  "inspect -f "*" places-1") echo 172.18.0.5 ;;
+  "inspect -f "*" places-2") echo 172.18.0.6 ;;
+  "compose ps -q nginx") echo nginxid ;;
+  "inspect -f "*" nginxid") echo 172.18.0.4 ;;
+  "compose exec -T postgres "*) echo "sql $(tr -s '\\n ' ' ' | cut -c 1-24)" >> '${log}' ;;
+  *) echo "docker: unexpected $*" >&2; exit 2 ;;
+esac`);
+  tool(bin, 'curl', `echo "curl $*" >> '${log}'
+url=\${@: -1}; method=GET
+while [ $# -gt 1 ]; do [ "$1" = -X ] && method=$2; shift; done
+case $url in
+  http://172.18.0.4:8081/*) path=\${url#http://172.18.0.4:8081}
+    # Nginx round-robins the replicas.
+    n=$(cat '${dir}/rr' 2>/dev/null || echo 0); echo $((n + 1)) > '${dir}/rr'
+    replica=places-$((n % 2 + 1)) ;;
+  http://172.18.0.5:3001/*) path=\${url#http://172.18.0.5:3001}; replica=places-1 ;;
+  http://172.18.0.6:3001/*) path=\${url#http://172.18.0.6:3001}; replica=places-2 ;;
+  *) echo "curl: unexpected $url" >&2; exit 7 ;;
+esac
+blocked=no; [ "$FAKE_DEGRADE" != never ] && grep -q 'DROP' '${chain}' && blocked=yes
+pending=0; [ -f '${dir}/booked' ] && [ $blocked = yes ] && pending=1
+down=$blocked
+if [ $blocked = yes ] && [ $replica = places-1 ] && [ "$method" = GET ]; then
+  reads=$(cat '${dir}/lag' 2>/dev/null || echo 0); echo $((reads + 1)) > '${dir}/lag'
+  [ "$reads" -lt "\${FAKE_LAG:-0}" ] && down=no
+fi
+connected=1; [ $down = yes ] && [ "$FAKE_CONNECTED" != 1 ] && connected=0
+case "$method $path" in
+  "GET /health/ready") [ $down = yes ] && s=degraded || s=up; printf '{"status":"ok","dependencies":{"postgres":"up","rabbitmq":"%s"}}\\n200' $s ;;
+  "GET /metrics") printf 'places_outbox_pending %s\\nplaces_rabbitmq_connected %s\\n\\n200' $pending $connected ;;
+  "POST /bookings") touch '${dir}/booked'; printf '{"id":"${BOOKING_ID}"}\\n%s' "\${FAKE_BOOKING:-201}" ;;
+  "DELETE /bookings/${BOOKING_ID}"*) printf '\\n204' ;;
+  *) printf '{}\\n404' ;;
+esac`);
+  return {
+    env: {
+      PATH: `${local}:${process.env.PATH}`,
+      DEMO_PROD_SSH: 'ec2-user@prod.example',
+      DEMO_PROD_DIR: deploy,
+    },
+    rules: () => readFileSync(chain, 'utf8').split('\n').filter(Boolean),
+    log: () => readFileSync(log, 'utf8').split('\n').filter(Boolean),
+  };
+}
+
+describe('demo.sh r1 (R1 on production)', () => {
+  const RULE = `-s ${PLACES_IPS} -d ${BROKER_IPS} -p tcp --dport 5671 -m comment --comment places-demo-r1 -j DROP`;
+
+  it('drops only the Places replicas\' traffic to Amazon MQ, books through the outage, and removes the rule', async () => {
+    const prod = fakeProd();
+    const gateway = await fakeListener(200, '{}');
+    const { code, stdout, stderr } = await demo(['r1'], { ...prod.env, DEMO_PROD_URL: gateway });
+    expect(stderr).toBe('');
+    expect(code).toBe(0);
+    const iptables = prod.log().filter((l) => l.startsWith('iptables -I') || l.startsWith('iptables -D'));
+    expect(iptables).toEqual([`iptables -I DOCKER-USER ${RULE}`, `iptables -D DOCKER-USER ${RULE}`]);
+    expect(stdout).toContain('"rabbitmq":"degraded"');
+    expect(stdout).toContain('places_outbox_pending 1, places_rabbitmq_connected 0');
+    expect(stdout).toContain('places_outbox_pending 0, places_rabbitmq_connected 1');
+    expect(stdout).toContain('PASS r1');
+    expect(prod.log().some((l) => /^curl .*-X POST .*X-Correlation-Id: demo-outage-\d+ .*\/bookings$/.test(l))).toBe(true);
+    expect(prod.log().some((l) => l.startsWith('curl -s --max-time 10 -X DELETE') && l.endsWith(`/bookings/${BOOKING_ID}`))).toBe(true);
+    expect(prod.rules()).toEqual([]);
+  }, 60_000);
+
+  it('waits for every replica to lose the broker, not only the one Nginx happens to ask', async () => {
+    const prod = fakeProd();
+    const gateway = await fakeListener(200, '{}');
+    const { code, stdout, stderr } = await demo(['r1'], { ...prod.env, DEMO_PROD_URL: gateway, FAKE_LAG: '5' });
+    expect(stderr).toBe('');
+    expect(code).toBe(0);
+    expect(stdout).toContain('PASS r1');
+  }, 60_000);
+
+  it('cancels the Booking after removing the rule, and before deleting the Venue, when a check fails after booking', async () => {
+    const prod = fakeProd();
+    const gateway = await fakeListener(200, '{}');
+    const { code, stderr } = await demo(['r1'], { ...prod.env, DEMO_PROD_URL: gateway, FAKE_CONNECTED: '1' });
+    expect(code).not.toBe(0);
+    expect(stderr).toContain('places_rabbitmq_connected');
+    const log = prod.log();
+    const unblock = log.findIndex((l) => l.startsWith('iptables -D'));
+    const cancel = log.findIndex((l) => / -X DELETE /.test(l) && l.endsWith(`/bookings/${BOOKING_ID}`));
+    const dropVenue = log.findIndex((l) => l.startsWith('sql DELETE FROM venue'));
+    expect(unblock).toBeGreaterThan(-1);
+    expect(cancel).toBeGreaterThan(unblock);
+    expect(dropVenue).toBeGreaterThan(cancel);
+    expect(prod.rules()).toEqual([]);
+  }, 60_000);
+
+  it('removes the rule when a check fails', async () => {
+    const prod = fakeProd();
+    const gateway = await fakeListener(200, '{}');
+    const { code, stderr } = await demo(['r1'], { ...prod.env, DEMO_PROD_URL: gateway, FAKE_BOOKING: '500' });
+    expect(code).not.toBe(0);
+    expect(stderr).toContain('FAIL POST');
+    expect(prod.log()).toContain(`iptables -I DOCKER-USER ${RULE}`);
+    expect(prod.rules()).toEqual([]);
+  }, 60_000);
+
+  it.each(['SIGINT', 'SIGTERM'] as const)('removes the rule when the presenter interrupts it (%s)', async (signal) => {
+    const prod = fakeProd();
+    const gateway = await fakeListener(200, '{}');
+    const child = spawn('bash', ['scripts/demo.sh', 'r1'], {
+      env: { ...process.env, ...prod.env, DEMO_PROD_URL: gateway, FAKE_DEGRADE: 'never' },
+      detached: true,
+    });
+    let stdout = '';
+    child.stdout.on('data', (c) => (stdout += c));
+    const exited = new Promise<number | null>((r) => child.on('exit', (c) => r(c)));
+    for (let i = 0; i < 200 && prod.rules().length === 0; i++) await new Promise((r) => setTimeout(r, 100));
+    expect(prod.rules()).toHaveLength(1);
+    process.kill(-child.pid!, signal);
+    expect(await exited).not.toBe(0);
+    expect(prod.rules()).toEqual([]);
+    expect(stdout).not.toContain('PASS r1');
+  }, 60_000);
+
+  it('adds no rule when the host cannot be reached', async () => {
+    const prod = fakeProd();
+    const gateway = await fakeListener(200, '{}');
+    const { code, stderr } = await demo(['r1'], { ...prod.env, DEMO_PROD_URL: gateway, DEMO_PROD_SSH: 'nobody@elsewhere' });
+    expect(code).not.toBe(0);
+    expect(stderr).toContain('nobody@elsewhere');
+    expect(prod.log().some((l) => l.startsWith('iptables'))).toBe(false);
   }, 60_000);
 });
 
@@ -1110,7 +1417,6 @@ describe('presenter controls', () => {
 
   it('previews the short talk and can resume without repeating production', () => {
     expect(preview()).toEqual(['scenario', 'r1', 'r2', 'traffic', 'o2']);
-    expect(preview('--local')).toEqual(['r1', 'r2', 'traffic', 'o2']);
     expect(preview('--from', 'traffic')).toEqual(['traffic', 'o2']);
   });
 
