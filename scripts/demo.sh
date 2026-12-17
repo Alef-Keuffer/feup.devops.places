@@ -299,7 +299,7 @@ VALUES ('$venue', '$(uuid)', 'Demo outage hall', 'Rua do Demo 1', '4000-001', 'P
   until_true 15 'places_outbox_pending above 0' prod_metric_positive places_outbox_pending
   prod_metric_is places_rabbitmq_connected 0 || die 'places_rabbitmq_connected is not 0 while the broker is cut off'
   echo "  places_outbox_pending $(prod_metric places_outbox_pending), places_rabbitmq_connected 0"
-  echo "  Grafana: $PROD_GRAFANA_URL/d/places-overview?var-correlation_id=$cid"
+  echo "  Grafana: $PROD_GRAFANA_URL/d/places-overview"
   present_pause 'The booking committed and waits in the outbox. Remove the rule and watch it drain.'
   remove_broker_rule || exit 1
   until_true 120 'the outbox to flush' prod_metric_is places_outbox_pending 0
