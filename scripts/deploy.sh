@@ -11,8 +11,11 @@
 #
 # On the host, it fetches tags in the checkout at $DEPLOY_DIR (default: ~/feup.devops.places),
 # checks out <tag> detached, and runs
-#   docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build
-# `--build` rebuilds the Places image from the checked-out tag.
+#   docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build --wait
+#   docker compose -f docker-compose.yml -f docker-compose.prod.yml exec -T nginx nginx -s reload
+# `--build` rebuilds the Places image from the checked-out tag. `--wait` returns once every
+# service is running and the replicas are healthy. Recreated replicas get new IPs, and Nginx
+# resolves their names only when it loads its config, so the reload points it at them (#193).
 #
 # The host needs:
 #   - ssh access for <ssh-target> (key in your ssh agent or ~/.ssh/config);
@@ -42,6 +45,7 @@ cd "${dir/#\~/$HOME}"
 export COMPOSE_FILE=docker-compose.yml:docker-compose.prod.yml
 git fetch --tags --force origin
 git -c advice.detachedHead=false checkout --detach "refs/tags/$tag"
-docker compose up -d --build
+docker compose up -d --build --wait
+docker compose exec -T nginx nginx -s reload
 docker compose ps
 REMOTE

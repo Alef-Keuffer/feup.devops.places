@@ -31,6 +31,7 @@ Time spent fixing setup counts against the 20-minute slot (`docs/project-grading
 - [ ] Confirm the overnight `demo-smoke.yml` workflow run on GitHub Actions is green.
 - [ ] Verify the EC2 `c7i-flex.large` host (`i-04db750d86a49cf2f`, `eu-north-1`, Elastic IP `16.170.80.134`) is running the Delivery 2 tag (deployed with `./scripts/deploy.sh ec2-user@places.16-170-80-134.sslip.io delivery-2`; SSH `ssh -i ~/.ssh/id_ed25519 ec2-user@16.170-80-134`, checkout at `~/feup.devops.places`, `.env` mode `600` on host only with `PROD_RABBITMQ_URL`, `PROD_REVIEWS_URL`, `PUBLIC_HOST`, `INTERNAL_HOST`, `OBSERVABILITY_HOST`, `OBSERVABILITY_USER`, `OBSERVABILITY_PASSWORD_HASH`, `GRAFANA_ADMIN_USER`, `GRAFANA_ADMIN_PASSWORD`).
 - [ ] Confirm all nine production containers (`postgres`, `places-1`, `places-2`, `nginx`, `caddy`, `prometheus`, `loki`, `tempo`, `grafana`) are up, and the two replicas healthy.
+- [ ] If a replica was recreated outside `deploy.sh` (for example `docker compose up -d places-2`), it may have a new IP that Nginx does not know: run `docker compose exec -T nginx nginx -s reload` on the host.
 - [ ] Confirm `r2` can reach the host: `ssh -o BatchMode=yes ec2-user@places.16-170-80-134.sslip.io true` succeeds with your key in the ssh agent. For another user, key or path, export `DEMO_PROD_SSH` and `DEMO_PROD_DIR`.
 - [ ] Confirm production endpoints and peer wiring:
   - Public host (`PUBLIC_HOST` / G4 `g5Url`): `https://places.16-170-80-134.sslip.io`.
@@ -71,7 +72,7 @@ Run this once, before the first deploy that includes the observability host. Cad
    ```
 
 4. Check that Compose reads them: `docker compose -f docker-compose.yml -f docker-compose.prod.yml config --quiet` prints no `variable is not set` warning.
-5. From your machine, deploy the release tag: `./scripts/deploy.sh ec2-user@places.16-170-80-134.sslip.io <tag>`.
+5. From your machine, deploy the release tag: `./scripts/deploy.sh ec2-user@places.16-170-80-134.sslip.io <tag>`. It runs `docker compose up -d --build --wait` and then `docker compose exec -T nginx nginx -s reload`, because Nginx resolves `places-1` and `places-2` only when it loads its config.
 6. Run the observability host checks in the list above, and the public and internal host checks.
 
 Grafana stores its admin password in its volume on first start, so changing `GRAFANA_ADMIN_PASSWORD` later has no effect. To change it afterwards, run `docker compose exec grafana grafana cli admin reset-admin-password '<new password>'` on the host.
