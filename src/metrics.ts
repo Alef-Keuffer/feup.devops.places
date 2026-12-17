@@ -128,9 +128,10 @@ export const correlationIdMiddleware: RequestHandler = (req, res, next) => {
   const span = trace.getActiveSpan();
   span?.setAttribute('correlation_id', correlationId);
   // W3C Trace Context Level 2 `traceresponse`: the O2 demo links to this request's trace without searching Tempo.
-  const sc = span?.spanContext();
-  if (sc && isSpanContextValid(sc)) {
-    res.setHeader('traceresponse', `00-${sc.traceId}-${sc.spanId}-${sc.traceFlags.toString(16).padStart(2, '0')}`);
+  const spanContext = span?.spanContext();
+  if (spanContext && isSpanContextValid(spanContext)) {
+    const { traceId, spanId, traceFlags } = spanContext;
+    res.setHeader('traceresponse', `00-${traceId}-${spanId}-${traceFlags.toString(16).padStart(2, '0')}`);
   }
   withRequestLogContext(correlationId, next);
 };
