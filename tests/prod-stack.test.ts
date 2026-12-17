@@ -1,7 +1,8 @@
 import { execFile } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
-import { beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 // The production stack (ADR-0013 decision 1): `docker-compose.yml` plus `docker-compose.prod.yml`.
 const exec = promisify(execFile);
@@ -162,47 +163,128 @@ describe('Caddy production hosts', () => {
 });
 
 // ADR-0014 decision 2: one Caddy login gates Grafana (/) and the Prometheus UI (/prometheus/).
-// A stand-in container answers as both upstreams and echoes the path and Authorization header it got.
+// ADR-0014 decision 3: the shared Overview's page, assets and query API stay outside the login.
+// A stand-in container answers as both upstreams, echoes the path and Authorization header it got,
+// and sends Grafana's default X-Frame-Options: deny.
 describe('Caddy observability host', () => {
   const run = (args: string[]) => exec('docker', args, { cwd: repo });
   const id = `places-caddy-obs-test-${process.pid}`;
   const host = 'observability.localhost';
-  const curl = async (path: string, ...auth: string[]) => {
+  const login = ['-u', `grader:${testPassword}`];
+  const curl = async (path: string, ...args: string[]) => {
     const { stdout } = await run([
       'run', '--rm', '--network', id, 'curlimages/curl:8.11.1',
-      '-sk', ...auth, '--resolve', `${host}:443:172.30.99.200`, '-w', ' %{http_code}', `https://${host}${path}`,
+      '-sk', ...args, '--resolve', `${host}:443:172.30.99.200`, '-w', ' %{http_code}', `https://${host}${path}`,
     ]);
     return stdout;
   };
+  let first = '';
+
+  beforeAll(async () => {
+    const stub =
+      'printf ":3000 {\\n header X-Frame-Options deny\\n respond \\"grafana {path} auth={header.Authorization}\\"\\n}\\n:9090 {\\n respond \\"prometheus {path}\\"\\n}\\n" > /tmp/C && caddy run --adapter caddyfile --config /tmp/C';
+    await run(['network', 'create', '--subnet', '172.30.99.0/24', id]);
+    await run([
+      'run', '-d', '--name', `${id}-upstream`, '--network', id,
+      '--network-alias', 'grafana', '--network-alias', 'prometheus', 'caddy:2.10-alpine', 'sh', '-c', stub,
+    ]);
+    await run([
+      'run', '-d', '--name', `${id}-caddy`, '--network', id, '--ip', '172.30.99.200', ...(await caddyEnv(host)),
+      '-v', `${repo}Caddyfile:/etc/caddy/Caddyfile:ro`, 'caddy:2.10-alpine',
+    ]);
+    // Caddy issues its local certificates at start; wait until Grafana answers.
+    for (let i = 0; i < 30 && !first.endsWith('200'); i++) {
+      first = await curl('/', ...login).catch(() => '');
+      if (!first.endsWith('200')) await new Promise((r) => setTimeout(r, 500));
+    }
+  }, 120_000);
+
+  afterAll(async () => {
+    await run(['rm', '-f', `${id}-caddy`, `${id}-upstream`]).catch(() => undefined);
+    await run(['network', 'rm', id]).catch(() => undefined);
+  }, 60_000);
 
   it('answers 401 without the login, and with it reaches Grafana at / and Prometheus at /prometheus/', async () => {
-    const stub =
-      'printf ":3000 {\\n respond \\"grafana {path} auth={header.Authorization}\\"\\n}\\n:9090 {\\n respond \\"prometheus {path}\\"\\n}\\n" > /tmp/C && caddy run --adapter caddyfile --config /tmp/C';
-    await run(['network', 'create', '--subnet', '172.30.99.0/24', id]);
+    // Grafana must not see the gate's Basic header, or it tries it as a Grafana login and refuses the request.
+    expect(first).toBe('grafana / auth= 200');
+    expect(await curl('/prometheus/targets', ...login)).toBe('prometheus /targets 200');
+    expect(await curl('/')).toMatch(/ 401$/);
+    expect(await curl('/prometheus/')).toMatch(/ 401$/);
+    expect(await curl('/', '-u', 'grader:wrong')).toMatch(/ 401$/);
+  }, 60_000);
+
+  // The paths a shared dashboard's page loads, recorded from Grafana 11.5.2 in a browser.
+  it('serves the shared Overview with no login, and keeps the rest of Grafana behind it', async () => {
+    const token = '2398b82aba1cd004e8066e3d955395d3'; // gitleaks:allow (a public URL by design)
+    for (const path of [
+      `/public-dashboards/${token}`,
+      '/public/build/app.js',
+      `/api/public/dashboards/${token}`,
+      `/api/public/dashboards/${token}/panels/1/query`,
+      '/api/plugins/grafana-lokiexplore-app/settings',
+    ]) {
+      expect(await curl(path)).toBe(`grafana ${path} auth= 200`);
+      // A grader who logged in sends the gate's Basic header here too; Grafana must not see it.
+      expect(await curl(path, ...login)).toBe(`grafana ${path} auth= 200`);
+    }
+    // Anything else stays gated, including other plugin routes that run queries.
+    for (const path of ['/d/places-overview', '/api/ds/query', '/api/plugins/loki/resources/labels', '/api/dashboards/uid/places-overview']) {
+      expect(await curl(path)).toMatch(/ 401$/);
+    }
+  }, 60_000);
+
+  // Only the shared page may be framed, and only by the grader panel's GitHub Pages origin.
+  it('lets GitHub Pages frame the shared Overview, but not gated Grafana', async () => {
+    const headers = async (path: string, ...args: string[]) =>
+      (await curl(path, '-o', '/dev/null', '-D', '-', ...args)).toLowerCase();
+    const shared = await headers('/public-dashboards/2398b82aba1cd004e8066e3d955395d3');
+    expect(shared).not.toContain('x-frame-options');
+    expect(shared).toContain('content-security-policy: frame-ancestors https://alef-keuffer.github.io');
+    expect(await headers('/d/places-overview', ...login)).toContain('x-frame-options: deny');
+  }, 60_000);
+});
+
+// ADR-0014 decision 3: the script that makes the Overview a shared dashboard, run inside a real Grafana
+// provisioned from the committed dashboards, as the runbook runs it on the production host.
+describe('scripts/share-overview.sh', () => {
+  const run = (args: string[], input?: string) =>
+    new Promise<string>((resolve, reject) => {
+      const child = execFile('docker', args, { cwd: repo }, (error, stdout, stderr) =>
+        error ? reject(new Error(`${error.message}\n${stderr}`)) : resolve(stdout),
+      );
+      if (input !== undefined) child.stdin?.end(input);
+    });
+  const id = `places-share-test-${process.pid}`;
+
+  it('makes the Overview public at its fixed token, and is safe to run again', async () => {
+    const script = readFileSync(`${repo}scripts/share-overview.sh`, 'utf8');
+    await run([
+      'run', '-d', '--name', id, '-e', 'GF_SECURITY_ADMIN_USER=admin', '-e', 'GF_SECURITY_ADMIN_PASSWORD=test-only',
+      '-e', 'GF_AUTH_ANONYMOUS_ENABLED=true', '-e', 'GF_AUTH_ANONYMOUS_ORG_ROLE=Viewer',
+      '-e', 'GF_SERVER_ROOT_URL=https://observability.16-170-80-134.sslip.io/',
+      '-v', `${repo}observability/grafana/provisioning/dashboards:/etc/grafana/provisioning/dashboards:ro`,
+      '-v', `${repo}observability/grafana/dashboards:/etc/grafana/dashboards:ro`,
+      'grafana/grafana:11.5.2',
+    ]);
     try {
-      await run([
-        'run', '-d', '--name', `${id}-upstream`, '--network', id,
-        '--network-alias', 'grafana', '--network-alias', 'prometheus', 'caddy:2.10-alpine', 'sh', '-c', stub,
-      ]);
-      await run([
-        'run', '-d', '--name', `${id}-caddy`, '--network', id, '--ip', '172.30.99.200', ...(await caddyEnv(host)),
-        '-v', `${repo}Caddyfile:/etc/caddy/Caddyfile:ro`, 'caddy:2.10-alpine',
-      ]);
-      const login = ['-u', `grader:${testPassword}`];
-      let first = '';
-      for (let i = 0; i < 30 && !first.endsWith('200'); i++) {
-        first = await curl('/', ...login).catch(() => '');
-        if (!first.endsWith('200')) await new Promise((r) => setTimeout(r, 500));
+      const anonymous = () =>
+        run(['exec', id, 'curl', '-s', 'http://localhost:3000/api/public/dashboards/2398b82aba1cd004e8066e3d955395d3']);
+      let ready = '';
+      for (let i = 0; i < 60 && !ready.includes('places-overview'); i++) {
+        ready = await run(['exec', id, 'curl', '-s', '-u', 'admin:test-only', 'http://localhost:3000/api/search']).catch(() => '');
+        if (!ready.includes('places-overview')) await new Promise((r) => setTimeout(r, 1000));
       }
-      // Grafana must not see the gate's Basic header, or it tries it as a Grafana login and refuses the request.
-      expect(first).toBe('grafana / auth= 200');
-      expect(await curl('/prometheus/targets', ...login)).toBe('prometheus /targets 200');
-      expect(await curl('/')).toMatch(/ 401$/);
-      expect(await curl('/prometheus/')).toMatch(/ 401$/);
-      expect(await curl('/', '-u', 'grader:wrong')).toMatch(/ 401$/);
+      expect(await anonymous()).toContain('publicdashboards.notFound');
+
+      const url = 'https://observability.16-170-80-134.sslip.io/public-dashboards/2398b82aba1cd004e8066e3d955395d3';
+      expect(await run(['exec', '-i', id, 'sh', '-s'], script)).toContain(url);
+      expect(await run(['exec', '-i', id, 'sh', '-s'], script)).toContain(url);
+
+      const shared = JSON.parse(await anonymous()) as { dashboard: { title: string }; meta: { publicDashboardEnabled: boolean } };
+      expect(shared.dashboard.title).toBe('Places — HA & Observability Overview');
+      expect(shared.meta.publicDashboardEnabled).toBe(true);
     } finally {
-      await run(['rm', '-f', `${id}-caddy`, `${id}-upstream`]).catch(() => undefined);
-      await run(['network', 'rm', id]).catch(() => undefined);
+      await run(['rm', '-f', id]).catch(() => undefined);
     }
   }, 120_000);
 });

@@ -16,17 +16,32 @@
 
 # Observability host: one login before Grafana and the Prometheus UI.
 {$OBSERVABILITY_HOST} {
-	basic_auth {
-		{$OBSERVABILITY_USER} {$OBSERVABILITY_PASSWORD_HASH}
+	# The shared Overview (ADR-0014 decision 3) needs no login: its page, Grafana's static assets, its query API,
+	# and the app plugin settings Grafana's frontend fetches on every page (a 401 there would prompt for the login).
+	@shared {
+		expression path('/public-dashboards/*', '/public/*', '/api/public/*') || path_regexp('^/api/plugins/[a-z0-9-]+/settings$')
 	}
-	# Prometheus keeps its routes at / and builds UI links from --web.external-url (docker-compose.prod.yml).
-	handle_path /prometheus/* {
-		reverse_proxy prometheus:9090
-	}
-	handle {
-		# Grafana would read the gate's Basic header as a Grafana login and refuse it; anonymous Viewer applies instead.
+	handle @shared {
 		reverse_proxy grafana:3000 {
 			header_up -Authorization
+			# Grafana denies framing everywhere; only the shared page may be framed, by the grader panel on GitHub Pages.
+			header_down -X-Frame-Options
+			header_down Content-Security-Policy "frame-ancestors https://alef-keuffer.github.io"
+		}
+	}
+	handle {
+		basic_auth {
+			{$OBSERVABILITY_USER} {$OBSERVABILITY_PASSWORD_HASH}
+		}
+		# Prometheus keeps its routes at / and builds UI links from --web.external-url (docker-compose.prod.yml).
+		handle_path /prometheus/* {
+			reverse_proxy prometheus:9090
+		}
+		handle {
+			# Grafana would read the gate's Basic header as a Grafana login and refuse it; anonymous Viewer applies instead.
+			reverse_proxy grafana:3000 {
+				header_up -Authorization
+			}
 		}
 	}
 }
