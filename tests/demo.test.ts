@@ -311,7 +311,11 @@ interface FakeProd {
  * with the login shell, with a PATH holding fake `sudo`, `iptables`, `docker`, `getent` and `curl`.
  * The fake `iptables` keeps the DOCKER-USER chain in a file. The fake `curl` answers as Places does:
  * while a DROP rule holds, the broker is degraded and a Booking's message stays in the outbox.
- * FAKE_DEGRADE=never keeps the broker up whatever the chain holds; FAKE_BOOKING overrides POST /bookings' status.
+ * Nginx (172.18.0.4:8081) round-robins reads between places-1 (172.18.0.5) and places-2 (172.18.0.6), whose
+ * internal listeners (:3001) also answer directly. FAKE_DEGRADE=never keeps the broker up whatever the chain
+ * holds; FAKE_LAG=N keeps places-1 connected for its first N reads under the rule, as a replica that has not
+ * yet missed two heartbeats; FAKE_CONNECTED=1 keeps places_rabbitmq_connected at 1 on every replica;
+ * FAKE_BOOKING overrides POST /bookings' status.
  */
 function fakeProd(): FakeProd {
   const dir = mkdtempSync(join(tmpdir(), 'demo-prod-'));
@@ -348,21 +352,36 @@ esac`);
 for ip in 13.60.1.2 13.60.1.1; do for t in STREAM DGRAM RAW; do echo "$ip      $t \${2}"; done; done`);
   tool(bin, 'docker', `case "$*" in
   "inspect -f "*" places-1 places-2") echo 172.18.0.5; echo 172.18.0.6 ;;
+  "inspect -f "*" places-1") echo 172.18.0.5 ;;
+  "inspect -f "*" places-2") echo 172.18.0.6 ;;
   "compose ps -q nginx") echo nginxid ;;
   "inspect -f "*" nginxid") echo 172.18.0.4 ;;
-  "compose exec -T postgres "*) cat > /dev/null ;;
+  "compose exec -T postgres "*) echo "sql $(tr -s '\\n ' ' ' | cut -c 1-24)" >> '${log}' ;;
   *) echo "docker: unexpected $*" >&2; exit 2 ;;
 esac`);
   tool(bin, 'curl', `echo "curl $*" >> '${log}'
 url=\${@: -1}; method=GET
 while [ $# -gt 1 ]; do [ "$1" = -X ] && method=$2; shift; done
-[ "\${url%%/*}" = "http:" ] && [ "\${url#http://172.18.0.4:8081}" != "$url" ] || { echo "curl: unexpected $url" >&2; exit 7; }
-path=\${url#http://172.18.0.4:8081}
+case $url in
+  http://172.18.0.4:8081/*) path=\${url#http://172.18.0.4:8081}
+    # Nginx round-robins the replicas.
+    n=$(cat '${dir}/rr' 2>/dev/null || echo 0); echo $((n + 1)) > '${dir}/rr'
+    replica=places-$((n % 2 + 1)) ;;
+  http://172.18.0.5:3001/*) path=\${url#http://172.18.0.5:3001}; replica=places-1 ;;
+  http://172.18.0.6:3001/*) path=\${url#http://172.18.0.6:3001}; replica=places-2 ;;
+  *) echo "curl: unexpected $url" >&2; exit 7 ;;
+esac
 blocked=no; [ "$FAKE_DEGRADE" != never ] && grep -q 'DROP' '${chain}' && blocked=yes
 pending=0; [ -f '${dir}/booked' ] && [ $blocked = yes ] && pending=1
+down=$blocked
+if [ $blocked = yes ] && [ $replica = places-1 ] && [ "$method" = GET ]; then
+  reads=$(cat '${dir}/lag' 2>/dev/null || echo 0); echo $((reads + 1)) > '${dir}/lag'
+  [ "$reads" -lt "\${FAKE_LAG:-0}" ] && down=no
+fi
+connected=1; [ $down = yes ] && [ "$FAKE_CONNECTED" != 1 ] && connected=0
 case "$method $path" in
-  "GET /health/ready") [ $blocked = yes ] && s=degraded || s=up; printf '{"status":"ok","dependencies":{"postgres":"up","rabbitmq":"%s"}}\\n200' $s ;;
-  "GET /metrics") printf 'places_outbox_pending %s\\nplaces_rabbitmq_connected %s\\n\\n200' $pending $([ $blocked = yes ] && echo 0 || echo 1) ;;
+  "GET /health/ready") [ $down = yes ] && s=degraded || s=up; printf '{"status":"ok","dependencies":{"postgres":"up","rabbitmq":"%s"}}\\n200' $s ;;
+  "GET /metrics") printf 'places_outbox_pending %s\\nplaces_rabbitmq_connected %s\\n\\n200' $pending $connected ;;
   "POST /bookings") touch '${dir}/booked'; printf '{"id":"${BOOKING_ID}"}\\n%s' "\${FAKE_BOOKING:-201}" ;;
   "DELETE /bookings/${BOOKING_ID}"*) printf '\\n204' ;;
   *) printf '{}\\n404' ;;
@@ -395,6 +414,31 @@ describe('demo.sh r1 (R1 on production)', () => {
     expect(stdout).toContain('PASS r1');
     expect(prod.log().some((l) => /^curl .*-X POST .*X-Correlation-Id: demo-outage-\d+ .*\/bookings$/.test(l))).toBe(true);
     expect(prod.log().some((l) => l.startsWith('curl -s --max-time 10 -X DELETE') && l.endsWith(`/bookings/${BOOKING_ID}`))).toBe(true);
+    expect(prod.rules()).toEqual([]);
+  }, 60_000);
+
+  it('waits for every replica to lose the broker, not only the one Nginx happens to ask', async () => {
+    const prod = fakeProd();
+    const gateway = await fakeListener(200, '{}');
+    const { code, stdout, stderr } = await demo(['r1'], { ...prod.env, DEMO_PROD_URL: gateway, FAKE_LAG: '5' });
+    expect(stderr).toBe('');
+    expect(code).toBe(0);
+    expect(stdout).toContain('PASS r1');
+  }, 60_000);
+
+  it('cancels the Booking after removing the rule, and before deleting the Venue, when a check fails after booking', async () => {
+    const prod = fakeProd();
+    const gateway = await fakeListener(200, '{}');
+    const { code, stderr } = await demo(['r1'], { ...prod.env, DEMO_PROD_URL: gateway, FAKE_CONNECTED: '1' });
+    expect(code).not.toBe(0);
+    console.log(stderr);     expect(stderr).toContain('places_rabbitmq_connected');
+    const log = prod.log();
+    const unblock = log.findIndex((l) => l.startsWith('iptables -D'));
+    const cancel = log.findIndex((l) => / -X DELETE /.test(l) && l.endsWith(`/bookings/${BOOKING_ID}`));
+    const dropVenue = log.findIndex((l) => l.startsWith('sql DELETE FROM venue'));
+    expect(unblock).toBeGreaterThan(-1);
+    expect(cancel).toBeGreaterThan(unblock);
+    expect(dropVenue).toBeGreaterThan(cancel);
     expect(prod.rules()).toEqual([]);
   }, 60_000);
 
