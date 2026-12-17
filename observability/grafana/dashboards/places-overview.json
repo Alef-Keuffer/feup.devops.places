@@ -339,11 +339,11 @@
             "type": "loki",
             "uid": "loki"
           },
-          "expr": "{application=\"places\"} |= \"$correlation_id\"",
+          "expr": "{application=\"places\"}",
           "refId": "A"
         }
       ],
-      "title": "O2 · Structured Logs (Loki / X-Correlation-Id)",
+      "title": "O2 · Structured Logs (Loki)",
       "type": "logs"
     },
     {
@@ -555,27 +555,7 @@
     "observability"
   ],
   "templating": {
-    "list": [
-      {
-        "current": {
-          "selected": false,
-          "text": "",
-          "value": ""
-        },
-        "hide": 0,
-        "label": "Correlation ID",
-        "name": "correlation_id",
-        "options": [
-          {
-            "selected": true,
-            "text": "",
-            "value": ""
-          }
-        ],
-        "query": "",
-        "type": "textbox"
-      }
-    ]
+    "list": []
   },
   "time": {
     "from": "now-15m",

@@ -122,6 +122,13 @@ describe('E.3 container, Compose, observability, and secrets configuration', () 
     expect(dashboard.panels.some((panel) => panel.type === 'logs' && (panel.targets ?? []).some((t) => (t.expr ?? '').includes('{application="places"}')))).toBe(true);
   });
 
+  it('uses no template variable on the Overview, since its shared (public) dashboard sends $var uninterpolated', () => {
+    const raw = fromRepo('observability/grafana/dashboards/places-overview.json');
+    const dashboard = JSON.parse(raw) as { templating?: { list: unknown[] } };
+    expect(dashboard.templating?.list ?? []).toEqual([]);
+    expect(raw).not.toMatch(/\$\{?[a-z_]/);
+  });
+
   it('groups the messaging counters and gauges under an "I6 · Messaging" Overview row', () => {
     const dashboard = JSON.parse(fromRepo('observability/grafana/dashboards/places-overview.json')) as {
       panels: Array<{ title: string; type: string; gridPos: { y: number }; targets?: Array<{ expr?: string }> }>;
