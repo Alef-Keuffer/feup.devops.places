@@ -1,5 +1,7 @@
 import { execFile } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -117,6 +119,32 @@ describe('scripts/deploy.sh', () => {
       code: 2,
     });
   });
+
+  // Nginx resolves the replica names once at start, so a deploy that recreates them must reload it
+  // after they are healthy (#193). Fake ssh runs the remote script here; fake git and docker log their calls.
+  it('reloads Nginx after the recreated replicas are healthy', async () => {
+    const tmp = mkdtempSync(join(tmpdir(), 'deploy-test-'));
+    try {
+      const bin = join(tmp, 'bin');
+      const log = join(tmp, 'calls');
+      mkdirSync(bin);
+      writeFileSync(join(bin, 'ssh'), '#!/usr/bin/env bash\nshift\nexec "$@"\n', { mode: 0o755 });
+      for (const tool of ['git', 'docker']) {
+        writeFileSync(join(bin, tool), `#!/usr/bin/env bash\necho "${tool} $*" >> "${log}"\n`, { mode: 0o755 });
+      }
+      await exec('bash', ['scripts/deploy.sh', 'host', 'v1'], {
+        cwd: repo,
+        env: { ...isolatedEnv, PATH: `${bin}:${isolatedEnv.PATH}`, DEPLOY_DIR: tmp },
+      });
+      expect(readFileSync(log, 'utf8').split('\n').filter((l) => l.startsWith('docker'))).toEqual([
+        'docker compose up -d --build --wait',
+        'docker compose exec -T nginx nginx -s reload',
+        'docker compose ps',
+      ]);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
 });
 
 // Runs the real Caddyfile in Docker. Networks on G2's and G3's /24s let clients take their
@@ -158,6 +186,69 @@ describe('Caddy production hosts', () => {
     } finally {
       await run(['rm', '-f', `${id}-caddy`, `${id}-nginx`]).catch(() => undefined);
       await run(['network', 'rm', id, g3Net]).catch(() => undefined);
+    }
+  }, 120_000);
+});
+
+// Runs the real nginx.conf against two stand-in replicas that name themselves. A replica that a
+// deploy recreates on a new IP gets traffic again after `nginx -s reload` (#193), and an R2 kill
+// of places-1 under load still answers every request.
+describe('Nginx replica failover', () => {
+  const run = (args: string[]) => exec('docker', args, { cwd: repo });
+  const id = `places-nginx-test-${process.pid}`;
+  const replica = (name: string, ip: string) => {
+    const stub = `printf ":3000 {\\n respond ${name}\\n}\\n:3001 {\\n respond ${name}\\n}\\n" > /tmp/C && caddy run --adapter caddyfile --config /tmp/C`;
+    return run(['run', '-d', '--name', `${id}-${name}`, '--network', id, '--ip', ip, '--network-alias', name, 'caddy:2.10-alpine', 'sh', '-c', stub]);
+  };
+  // Requests through one listener, as "<replica> <status>" lines.
+  const requests = async (port: number, count: number, curlArgs: string[] = []) => {
+    const urls = Array.from({ length: count }, () => `http://nginx:${port}/venues`);
+    const { stdout } = await run(['run', '--rm', '--network', id, 'curlimages/curl:8.11.1', '-s', ...curlArgs, '-w', ' %{http_code}\\n', ...urls]);
+    return stdout.trim().split('\n');
+  };
+  const distinct = async (port: number) => [...new Set(await requests(port, 8))].sort();
+  // A reload swaps workers in the background, so wait up to 30 s for the answers to settle on `expected`.
+  const settled = async (port: number, expected: string[]) => {
+    let seen: string[] = [];
+    for (let i = 0; i < 30 && seen.join() !== expected.join(); i++) {
+      if (i > 0) await new Promise((r) => setTimeout(r, 1000));
+      seen = await distinct(port).catch(() => []);
+    }
+    return seen;
+  };
+  const both = ['places-1 200', 'places-2 200'];
+
+  it('reaches a recreated replica after a reload and answers every request when places-1 dies', async () => {
+    await run(['network', 'create', '--subnet', '10.193.0.0/24', id]);
+    try {
+      await replica('places-1', '10.193.0.11');
+      await replica('places-2', '10.193.0.12');
+      await run([
+        'run', '-d', '--name', `${id}-nginx`, '--network', id, '--network-alias', 'nginx',
+        '-v', `${repo}nginx/nginx.conf:/etc/nginx/nginx.conf:ro`, 'nginx:1.27-alpine',
+      ]);
+      expect(await settled(8080, both)).toEqual(both);
+
+      // A deploy recreates places-2 on a new IP; Nginx still holds the old one.
+      await run(['rm', '-f', `${id}-places-2`]);
+      await replica('places-2', '10.193.0.13');
+      expect(await distinct(8080)).not.toContain('places-2 200');
+
+      await run(['exec', `${id}-nginx`, 'nginx', '-s', 'reload']);
+      for (const port of [8080, 8081]) expect(await settled(port, both)).toEqual(both);
+
+      // R2: kill places-1 midway through 200 requests at 50 per second.
+      const load = requests(8080, 200, ['--rate', '50/s']);
+      await new Promise((r) => setTimeout(r, 1500));
+      await run(['kill', `${id}-places-1`]);
+      const answers = await load;
+      expect(answers).toHaveLength(200);
+      expect(answers.filter((a) => !a.endsWith(' 200'))).toEqual([]);
+      expect(answers).toContain('places-1 200');
+      expect(answers.at(-1)).toBe('places-2 200');
+    } finally {
+      await run(['rm', '-f', `${id}-nginx`, `${id}-places-1`, `${id}-places-2`]).catch(() => undefined);
+      await run(['network', 'rm', id]).catch(() => undefined);
     }
   }, 120_000);
 });
