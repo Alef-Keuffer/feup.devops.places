@@ -1,13 +1,13 @@
 # Resilience patterns
 
-Places must keep taking Bookings when something it depends on fails. We implement two patterns, each against a different failure: the outbox against the loss of the message broker (R1), and two replicas behind a proxy against the loss of one Places process (R2). R1 is shown on production and R2 on the local stack (ADR-0014).
+Places must keep taking Bookings when something it depends on fails. We implement two patterns, each against a different failure: the outbox against the loss of the message broker (R1), and two replicas behind a proxy against the loss of one Places process (R2). Both run on one laptop with `docker compose up`, and both demos run on production (ADR-0014).
 
 | | R1 | R2 |
 |------------------|-----------------------------------------|-----------------------------------------|
 | Pattern | Transactional outbox, publisher confirms, reconnection with backoff | Two replicas behind Nginx, with failover, probes and graceful shutdown |
 | Failure | The broker is unreachable | One replica stops or crashes |
 | Pointer | `src/messaging/outbox-relay.ts`, `src/messaging/rabbitmq.ts`, `src/bookings/outbox.ts`, `src/health.ts` | `docker-compose.yml`, `nginx/nginx.conf`, `src/server.ts`, `src/health.ts` |
-| Demo | `scripts/demo.sh r1`: an `iptables` rule on the production host | `docker kill places-1`, `docker stop places-1` |
+| Demo | `scripts/demo.sh r1`: an `iptables` rule on the production host | `./scripts/demo.sh r2`: over ssh, `docker compose kill places-1`, then `stop` |
 
 : The two resilience patterns. \label{tab:resilience}
 
@@ -49,10 +49,10 @@ Two replicas are the least that survive losing one [@newman2021, ch. 12]^["Havin
 
 Prometheus scrapes each replica directly (`observability/prometheus/prometheus.yml`), not through Nginx, because counters read through a load balancer would jump between processes.
 
-Limits. `docker kill` is a manual stop, so Docker does not apply `restart: on-failure` to it and the replica stays down until `docker start places-1`; Places stays available through the failover, not through a restart, and we do not claim self-healing. Both replicas share one PostgreSQL and one RabbitMQ, which are single points of failure that R2 does not cover.
+Limits. `docker kill` is a manual stop, so Docker applies neither `restart: on-failure` (local) nor `restart: unless-stopped` (production) to it, and the replica stays down until `docker start places-1`; Places stays available through the failover, not through a restart, and we do not claim self-healing. Both replicas share one PostgreSQL and one RabbitMQ, which are single points of failure that R2 does not cover.
 
-**Demo.** With the system up, run a request loop (`for i in $(seq 1 120); do curl -s -o /dev/null -w "%{http_code}\n" -H "Authorization: Bearer $TOKEN" localhost:8080/venues; sleep 0.25; done | sort | uniq -c`) and, meanwhile:
+**Demo.** On production, `./scripts/demo.sh r2` sends 40 requests, 0.1 s apart, to `GET /venues` on the public host `https://places.16-170-80-134.sslip.io` with a Venue Manager's token. Meanwhile it runs Docker Compose on the EC2 host over ssh:
 
-1. `docker kill places-1`: every request answers `200`, and `docker logs places-2` shows `Acquired outbox relay leader advisory lock`. Then `docker start places-1`.
-2. `docker stop places-1`: every request answers `200`, the log shows `Received shutdown signal; draining Places`, and the container exits `0`.
-3. In the *O1 · Request Rate (req/s)* panel, which splits by replica, the stopped replica's line drops to zero and the other's rises.
+1. `docker compose kill places-1`: every request answers `200`, and the container exits `137`. `docker compose logs places-2` shows `Acquired outbox relay leader advisory lock`. The script then starts `places-1` and waits until it is healthy.
+2. `docker compose stop places-1`: every request answers `200`, the log shows `Received shutdown signal; draining Places`, and the container exits `0`. The script starts `places-1` again.
+3. In the production *O1 · Request Rate (req/s)* panel, which splits by replica, the stopped replica's line drops to zero and the other's rises.

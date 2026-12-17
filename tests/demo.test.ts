@@ -18,9 +18,9 @@ const RUNBOOK = [
   ['security', 'local', 'I3'],
   ['event', 'local', 'I6,A4'],
   ['r1', 'prod', 'R1'],
-  ['r2', 'local', 'R2'],
-  ['traffic', 'local', 'O1'],
-  ['o2', 'local', 'O2'],
+  ['r2', 'prod', 'R2'],
+  ['traffic', 'prod', 'O1'],
+  ['o2', 'prod', 'O2'],
   ['ci', 'local', 'I7,I4,I8'],
   ['diagram', 'local', 'A1'],
   ['data', 'local', 'A3'],
@@ -134,46 +134,162 @@ describe('demo.sh <step>', () => {
   });
 });
 
-/** A fake local stack that answers the requests of the `traffic` step; `publicVenues` is its public `/venues` status. */
-async function fakeTrafficStack(publicVenues = 401): Promise<Record<string, string>> {
-  const internal = await listen((req, res) => {
-    const service = req.headers['x-service-name'];
+/**
+ * Production as the O1, O2 and R2 steps see it: G4's Gateway answers (the `prod` stack is up), and
+ * Places' own public host answers as Places does to the tokens `vm` (venue-manager) and `wrong`
+ * (no venue-manager role), echoing X-Correlation-Id. `publicVenues` is its status for GET /venues
+ * without a token. Every request to Places is logged in `calls` as `<method> <path> <token> <correlation id>`.
+ * A fake `ssh` on PATH plays the EC2 host's `docker compose` for places-1 and logs each remote command.
+ */
+async function fakeProdPlaces(
+  opts: { publicVenues?: number; echoCorrelationId?: boolean; traceresponse?: boolean; ssh?: 'ok' | 'down' } = {},
+) {
+  const { publicVenues = 401, echoCorrelationId = true, traceresponse = true, ssh = 'ok' } = opts;
+  const calls: string[] = [];
+  const places = await listen((req, res) => {
     const path = (req.url ?? '').split('?')[0];
+    const auth = req.headers.authorization ?? '-';
+    const cid = req.headers['x-correlation-id'];
+    calls.push(`${req.method} ${path} ${auth} ${cid ?? '-'}`);
     const status =
-      path === '/health/live' || (path === '/venues' && service === 'events') ? 200 : path === '/bookings' && service === 'tickets' ? 403 : 404;
-    res.writeHead(status, { 'content-type': 'application/json' });
-    res.end(path === '/health/live' ? '{"status":"ok"}' : '{}');
+      req.method === 'GET' && path === '/venues'
+        ? auth === 'Bearer vm' ? 200 : auth === '-' ? publicVenues : 403
+        : req.method === 'POST' && path === '/venues'
+          ? auth === '-' ? 401 : auth === 'Bearer vm' ? 201 : 403
+          : auth === '-' ? 401 : 404;
+    const headers: Record<string, string> = { 'content-type': 'application/json' };
+    if (echoCorrelationId && typeof cid === 'string') headers['x-correlation-id'] = cid;
+    if (traceresponse) headers.traceresponse = `00-${TRACE_ID}-00f067aa0ba902b7-01`;
+    res.writeHead(status, headers);
+    res.end(status === 200 ? '[]' : problem(status));
   });
-  const pub = await listen((req, res) => {
-    res.writeHead(req.url === '/venues' ? publicVenues : 404);
-    res.end('{}');
-  });
-  return { DEMO_LOCAL_INTERNAL_URL: internal, DEMO_LOCAL_PUBLIC_URL: pub };
+  const dir = mkdtempSync(join(tmpdir(), 'fake-ssh-'));
+  tempDirs.push(dir);
+  const log = join(dir, 'log');
+  const state = join(dir, 'state');
+  writeFileSync(log, '');
+  writeFileSync(state, 'running 0 healthy\n');
+  // The remote command is ssh's last argument; demo.sh quotes it with printf %q.
+  writeFileSync(
+    join(dir, 'ssh'),
+    `#!/bin/sh
+for a; do last=$a; done
+echo "$last" >> '${log}'
+${ssh === 'down' ? 'echo "ssh: connect to host: Operation timed out" >&2; exit 255' : ''}
+case "$last" in
+  *" kill places-1"*) echo 'exited 137 ' > '${state}' ;;
+  *" stop places-1"*) echo 'exited 0 ' > '${state}' ;;
+  *" start places-1"*) echo 'running 0 healthy' > '${state}' ;;
+  *" ps --status running --services"*) printf 'places-1\nplaces-2\n' ;;
+  *" ps "*) cat '${state}' ;;
+  *" logs "*) echo 'Received shutdown signal; draining Places' ;;
+esac
+`,
+  );
+  chmodSync(join(dir, 'ssh'), 0o755);
+  return {
+    calls,
+    /** The remote commands run over ssh, in order. */
+    remote: () => readFileSync(log, 'utf8').trim().split('\n').filter(Boolean),
+    env: {
+      DEMO_PROD_URL: await fakeListener(404, '{}'),
+      DEMO_PROD_PLACES_URL: places,
+      DEMO_PROD_SSH: 'ec2-user@prod.test',
+      DEMO_VENUE_MANAGER_TOKEN: 'vm',
+      DEMO_WRONG_ROLE_TOKEN: 'wrong',
+      PATH: `${dir}:${process.env.PATH}`,
+    },
+  };
 }
 
-describe('demo.sh traffic', () => {
-  it('sends successful and failing requests and points at the Grafana panels', async () => {
-    const { code, stdout } = await demo(['traffic'], await fakeTrafficStack());
-    expect(stdout).toContain('/d/places-overview');
+const PROD_GRAFANA = 'https://observability.16-170-80-134.sslip.io';
+// The W3C Trace Context example trace id.
+const TRACE_ID = '4bf92f3577b34da6a3ce929d0e0e4736';
+
+describe('demo.sh traffic (O1, production)', () => {
+  it("sends successful and failing requests to Places' public host and points at production Grafana", async () => {
+    const prod = await fakeProdPlaces();
+    const { code, stdout } = await demo(['traffic'], prod.env);
     expect(stdout).toContain('PASS traffic');
     expect(code).toBe(0);
+    const count = (pattern: RegExp) => prod.calls.filter((c) => pattern.test(c)).length;
+    expect(count(/^GET \/venues Bearer vm /)).toBe(30);
+    expect(count(/^GET \/venues - /)).toBe(10);
+    expect(count(/^POST \/venues Bearer wrong /)).toBe(10);
+    expect(count(/^GET \/venues\/[0-9a-f-]{36} Bearer vm /)).toBe(10);
+    expect(stdout).toContain(`${PROD_GRAFANA}/d/places-overview`);
   });
 
   it('fails loudly when a request does not answer the status it should', async () => {
-    const { code, stderr } = await demo(['traffic'], await fakeTrafficStack(200));
+    const prod = await fakeProdPlaces({ publicVenues: 200 });
+    const { code, stderr } = await demo(['traffic'], prod.env);
     expect(code).not.toBe(0);
     expect(stderr).toMatch(/FAIL GET .*\/venues\n  expected: 401 \n  actual:   200/);
   });
+
+  it("refuses to run when Places' public host does not answer", async () => {
+    const prod = await fakeProdPlaces();
+    const { code, stderr } = await demo(['traffic'], { ...prod.env, DEMO_PROD_PLACES_URL: DOWN_URL });
+    expect(code).not.toBe(0);
+    expect(stderr).toContain("stack 'prod' is not up");
+    expect(prod.calls).toEqual([]);
+  });
 });
 
-describe('demo.sh r2', () => {
-  // Real `docker compose` with an unreachable socket: a cold Docker CLI on a loaded CI runner can exceed the 5 s default timeout.
-  it.each(['r2'])('%s stops nothing when this repository\'s Compose stack is not reachable', async (step) => {
-    const stack = await fakeStack(200, '{"status":"ok"}');
-    const { code, stderr } = await demo([step], { ...stack, DOCKER_HOST: 'unix:///nonexistent/docker.sock' });
+describe('demo.sh o2 (O2, production)', () => {
+  it('prints a Request trace link, with no credentials, for the correlation id it just sent and its trace', async () => {
+    const prod = await fakeProdPlaces();
+    const { code, stdout } = await demo(['o2'], prod.env);
+    expect(stdout).toContain('PASS o2');
+    expect(code).toBe(0);
+    const sent = prod.calls.filter((c) => !c.endsWith(' -'));
+    expect(sent).toHaveLength(1);
+    const cid = sent[0]!.split(' ').pop()!;
+    expect(sent[0]).toMatch(/^GET \/venues Bearer vm demo-/);
+    const link = `${PROD_GRAFANA}/d/places-request-trace?var-correlation_id=${cid}&var-trace_id=${TRACE_ID}`;
+    expect(stdout).toContain(link);
+    const printed = stdout.split('\n').find((line) => line.includes('/d/places-request-trace'))!;
+    expect(printed).not.toMatch(/@|password|vm/);
+  });
+
+  it('falls back to a correlation-id-only link when Places sends no traceresponse header', async () => {
+    const prod = await fakeProdPlaces({ traceresponse: false });
+    const { code, stdout } = await demo(['o2'], prod.env);
+    expect(code).toBe(0);
+    const printed = stdout.split('\n').find((line) => line.includes('/d/places-request-trace'))!;
+    expect(printed).toMatch(/var-correlation_id=demo-\d+$/);
+  });
+
+  it('fails when the answer does not carry the correlation id back from Places', async () => {
+    const prod = await fakeProdPlaces({ echoCorrelationId: false });
+    const { code, stderr } = await demo(['o2'], prod.env);
     expect(code).not.toBe(0);
-    expect(stderr).toContain('cannot list the local Compose stack');
+    expect(stderr).toContain('X-Correlation-Id');
+  });
+});
+
+describe('demo.sh r2 (R2, production)', () => {
+  it('kills, then stops, places-1 on the EC2 host over ssh while every request answers 200, and restarts it', async () => {
+    const prod = await fakeProdPlaces();
+    const { code, stdout, stderr } = await demo(['r2'], prod.env);
+    expect(stderr).toBe('');
+    expect(stdout).toContain('PASS r2');
+    expect(code).toBe(0);
+    const actions = prod.remote().map((cmd) => / (kill|stop|start) places-1/.exec(cmd)?.[1]).filter(Boolean);
+    expect(actions).toEqual(['kill', 'start', 'stop', 'start']);
+    for (const cmd of prod.remote()) expect(cmd).toContain('docker-compose.yml:docker-compose.prod.yml docker compose');
+    expect(stdout).toMatch(/requests during 'prod_compose kill places-1': 40 200/);
+    expect(stdout).toMatch(/requests during 'prod_compose stop places-1': 40 200/);
+    expect(prod.calls.every((c) => c.startsWith('GET /venues Bearer vm') || c.startsWith('GET / '))).toBe(true);
   }, 60_000);
+
+  it('stops nothing when the EC2 host does not answer over ssh', async () => {
+    const prod = await fakeProdPlaces({ ssh: 'down' });
+    const { code, stderr } = await demo(['r2'], prod.env);
+    expect(code).not.toBe(0);
+    expect(stderr).toContain('cannot reach the production host over ssh');
+    expect(prod.remote().some((cmd) => / (kill|stop) /.test(cmd))).toBe(false);
+  });
 });
 
 // Addresses the fake production host gives: the two Places replicas, Nginx, and the two A records of
@@ -1254,7 +1370,6 @@ describe('presenter controls', () => {
 
   it('previews the short talk and can resume without repeating production', () => {
     expect(preview()).toEqual(['scenario', 'r1', 'r2', 'traffic', 'o2']);
-    expect(preview('--local')).toEqual(['r2', 'traffic', 'o2']);
     expect(preview('--from', 'traffic')).toEqual(['traffic', 'o2']);
   });
 

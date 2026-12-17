@@ -27,12 +27,12 @@
 #   DEMO_LOCAL_RABBITMQ_URL  the local broker's management API (default http://localhost:15672), with
 #                            DEMO_RABBITMQ_USER and DEMO_RABBITMQ_PASSWORD (default places, as .env.example)
 #   DEMO_EVENT_TIMEOUT       seconds to wait for an event (default 10)
-# r1 runs on the production host over ssh (DEMO_PROD_SSH, default ec2-user@places.16-170-80-134.sslip.io,
-#   key in your ssh agent; passwordless sudo there), in its deploy checkout DEMO_PROD_DIR (default
-#   ~/feup.devops.places, as scripts/deploy.sh), and points at DEMO_PROD_GRAFANA_URL.
-# The local resilience and observability steps (r2, traffic, o2) also use Docker Compose on this
-# repository's docker-compose.yml, jq, DEMO_LOCAL_LOKI_URL (default http://localhost:3100) and
-# DEMO_LOCAL_GRAFANA_URL (default http://localhost:3000).
+# The production resilience and observability steps (r1, r2, traffic, o2, ADR-0014 decision 7) also use
+#   DEMO_PROD_PLACES_URL     Places' own public host (default https://places.16-170-80-134.sslip.io)
+#   DEMO_PROD_GRAFANA_URL    the gated observability host (default https://observability.16-170-80-134.sslip.io)
+#   DEMO_PROD_SSH            the ssh target on the EC2 host (default ec2-user@places.16-170-80-134.sslip.io;
+#                            key in your ssh agent or ~/.ssh/config; r1 needs passwordless sudo there), with
+#   DEMO_PROD_DIR            its deploy checkout (default ~/feup.devops.places, as scripts/deploy.sh)
 # The ci step needs gh (logged in), jq and gitleaks; the compose step runs docker compose in this checkout.
 # Works with macOS's bash 3.2: no associative arrays, no mapfile.
 set -euo pipefail
@@ -48,11 +48,10 @@ RABBITMQ_USER=${DEMO_RABBITMQ_USER:-places}
 RABBITMQ_PASSWORD=${DEMO_RABBITMQ_PASSWORD:-places}
 DEMO_QUEUE=g5.demo.communication
 EVENT_TIMEOUT=${DEMO_EVENT_TIMEOUT:-10}
-LOCAL_LOKI_URL=${DEMO_LOCAL_LOKI_URL:-http://localhost:3100}
-LOCAL_GRAFANA_URL=${DEMO_LOCAL_GRAFANA_URL:-http://localhost:3000}
+PROD_PLACES_URL=${DEMO_PROD_PLACES_URL:-https://places.16-170-80-134.sslip.io}
+PROD_GRAFANA_URL=${DEMO_PROD_GRAFANA_URL:-https://observability.16-170-80-134.sslip.io}
 PROD_SSH=${DEMO_PROD_SSH:-ec2-user@places.16-170-80-134.sslip.io}
 PROD_DIR=${DEMO_PROD_DIR:-'~/feup.devops.places'}
-PROD_GRAFANA_URL=${DEMO_PROD_GRAFANA_URL:-https://observability.16-170-80-134.sslip.io}
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 
 # The one table of steps, in the rubric's demo order (docs/project-grading-rubric.md, "Final demo").
@@ -69,9 +68,9 @@ openapi         local       I2        yes   searchVenues and getVenue of no Venu
 security        local       I3        no    POST /venues: no token 401, wrong role 403, venue-manager 201
 event           local       I6,A4     no    supplementary to scenario: play G2, publish EventCancelled; the Places consumer removes the Booking
 r1              prod        R1        no    cut Places off Amazon MQ with an iptables rule: a Booking answers 201, waits in the outbox, flushes once the rule goes
-r2              local       R2        no    kill, then stop, places-1 under load: every request answers 200
-traffic         local       O1        no    send 2xx, 401, 403 and 404 requests for the Grafana panels
-o2              local       O2        no    book with an X-Correlation-Id, find its log lines in Loki
+r2              prod        R2        no    over ssh, kill, then stop, places-1 under load: every request answers 200
+traffic         prod        O1        no    send 2xx, 401, 403 and 404 requests to the public host for the Grafana panels
+o2              prod        O2        no    send a request with an X-Correlation-Id, print its Request trace link
 ci              local       I7,I4,I8  yes   green CI run of the latest main commit, verified failed-gate run, gitleaks over all history, issues, merged PRs
 diagram         local       A1        no    Figure 3: Nginx, both Places replicas and PostgreSQL (peers in integrated)
 data            local       A3        no    the call refreshRatings makes to G1, GET /api/v1/ratings/venues, then that Rating in Places
@@ -187,19 +186,7 @@ check_services() {
 
 step_health() { expect GET "$LOCAL_INTERNAL_URL/health/live" 200 '{"status":"ok"}'; }
 
-# --- Resilience and observability (R1, R2, O1, O2), as ADR-0012 and the report's Resilience and Observability chapters describe them.
-
 compose() { docker compose -f "$ROOT/docker-compose.yml" "$@"; }
-
-# Fails unless this repository's Compose project runs the services r1 and r2 stop, so they never
-# stop a container of any other stack.
-require_local_containers() {
-  local running service
-  running=$(compose ps --status running --services 2>/dev/null) || die "cannot list the local Compose stack in $ROOT (is Docker running?)"
-  for service in postgres rabbitmq places-1 places-2 nginx; do
-    printf '%s\n' "$running" | grep -qx "$service" || die "local service '$service' is not running (run: docker compose up -d)"
-  done
-}
 
 # until_true SECONDS WHAT COMMAND...: reruns COMMAND every second until it succeeds, or fails naming WHAT.
 until_true() {
@@ -210,78 +197,6 @@ until_true() {
     sleep 1
   done
   die "timed out after ${seconds}s waiting for $what"
-}
-
-# Runs SQL from stdin in the local PostgreSQL, printing bare values.
-sql() { compose exec -T postgres sh -c 'psql -qAt -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"'; }
-
-# Inserts a Venue straight into the local PostgreSQL and prints its id: submitting one through the API
-# needs a Venue Manager's token from G4.
-seed_venue() {
-  local id
-  id=$(uuid)
-  sql >/dev/null <<SQL || die "could not insert a demo Venue"
-INSERT INTO venue (id, venue_manager_id, name, street, postal_code, city, latitude, longitude,
-                   capacity, area, price_per_day, type, images, equipment, rooms)
-VALUES ('$id', '$(uuid)', 'Demo hall', 'Rua do Demo 1', '4000-001', 'Porto', 41.15, -8.61,
-        100, 250, 500.00, 'auditorium', '[]', '[]', '[]');
-SQL
-  echo "$id"
-}
-
-# book CORRELATION_ID VENUE_ID: books the Venue as Events does, carrying the correlation id.
-book() {
-  expect POST "$LOCAL_INTERNAL_URL/bookings" 201 '' -H 'X-Service-Name: events' -H 'Content-Type: application/json' \
-    -H "X-Correlation-Id: $1" \
-    -d "{\"eventId\":\"$(uuid)\",\"promoterId\":\"$(uuid)\",\"venueId\":\"$2\",\"firstDay\":\"2027-03-01\",\"lastDay\":\"2027-03-02\"}"
-  echo "  POST /bookings with X-Correlation-Id: $1 answered 201"
-}
-
-# The value of a Places metric, from whichever replica Nginx picks.
-metric() { curl -s --max-time 5 "$LOCAL_INTERNAL_URL/metrics" | awk -v m="$1" '$1 == m { print $2 }'; }
-metric_is() { [ "$(metric "$1")" = "$2" ]; }
-metric_positive() { [ "$(metric "$1")" -gt 0 ] 2>/dev/null; }
-
-# Succeeds when /health/ready answers 200 with the given RabbitMQ state.
-rabbitmq_is() { curl -sf --max-time 5 "$LOCAL_INTERNAL_URL/health/ready" | grep "\"rabbitmq\":\"$1\"" >/dev/null; }
-
-container() { compose ps -aq "$1"; }
-state_is() { [ "$(docker inspect -f '{{.State.Status}} {{.State.ExitCode}}' "$(container "$1")")" = "$2" ]; }
-healthy() { [ "$(docker inspect -f '{{.State.Health.Status}}' "$(container "$1")")" = healthy ]; }
-# logs_have SERVICE SINCE TEXT: the service logged TEXT since the time SINCE.
-logs_have() { compose logs --no-log-prefix --since "$2" "$1" 2>/dev/null | grep -F "$3" >/dev/null; }
-
-# The address of the PostgreSQL client holding the outbox relay's advisory lock
-# (pg_try_advisory_lock(hashtext('places_outbox_relay')), src/messaging/outbox-relay.ts).
-relay_lock_holder() {
-  echo "SELECT host(a.client_addr) FROM pg_locks l JOIN pg_stat_activity a USING (pid)
-        WHERE l.locktype = 'advisory' AND l.granted
-          AND l.objid = (hashtext('places_outbox_relay')::bigint & 4294967295)::oid;" | sql
-}
-address() { docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$(container "$1")"; }
-relay_lock_held_by() { [ "$(relay_lock_holder)" = "$(address "$1")" ]; }
-
-# load N: sends N requests to GET /venues through Nginx, 0.1 s apart, and prints a count per status.
-load() {
-  local i
-  for ((i = 0; i < $1; i++)); do
-    curl -s -o /dev/null --max-time 5 -w '%{http_code}\n' -H 'X-Service-Name: events' "$LOCAL_INTERNAL_URL/venues" || true
-    sleep 0.1
-  done | sort | uniq -c
-}
-
-# under_load ACTION...: runs ACTION one second into 40 requests, and fails unless every request answered 200.
-under_load() {
-  local counts
-  counts=$({ sleep 1 && "$@" >/dev/null 2>&1 || echo "1 action-failed"; } & load 40)
-  case $counts in *action-failed*) die "'$*' failed" ;; esac
-  echo "  requests during '$*':" $counts
-  printf '%s\n' "$counts" | awk '$2 != "200" { bad = 1 } END { exit bad }' || die "a request failed during '$*'"
-}
-
-restart_places_1() {
-  compose start places-1 >/dev/null 2>&1 || die 'could not start places-1'
-  until_true 90 'places-1 to be healthy again' healthy places-1
 }
 
 # Keep ordinary runs and CI non-interactive. On EOF finish the recovery or cleanup.
@@ -329,10 +244,12 @@ case $1 in
 esac
 REMOTE
 
+# prod_ssh COMMAND: runs one shell command on the production host. -n keeps it off this script's stdin.
+prod_ssh() { ssh -n -o BatchMode=yes -o ConnectTimeout=10 "$PROD_SSH" "$1"; }
+
 # on_prod ACTION [ARGS...]: runs PROD_REMOTE on the production host. Every word is quoted for the remote shell.
 on_prod() {
-  ssh -n -o BatchMode=yes -o ConnectTimeout=10 "$PROD_SSH" \
-    "bash -c $(printf %q "$PROD_REMOTE") r1 $(printf '%q ' "$PROD_DIR" "$@")" || return 1
+  prod_ssh "bash -c $(printf %q "$PROD_REMOTE") r1 $(printf '%q ' "$PROD_DIR" "$@")" || return 1
 }
 
 # prod_call METHOD PATH [BODY [CORRELATION_ID]]: sets STATUS and BODY from Places' internal listener on the production host.
@@ -395,58 +312,120 @@ VALUES ('$venue', '$(uuid)', 'Demo outage hall', 'Rua do Demo 1', '4000-001', 'P
   trap - EXIT INT TERM HUP
 }
 
+# --- Production resilience and observability (R2, O1, O2), ADR-0014 decision 7: traffic goes to Places' own
+# public host, failures are caused over ssh on the EC2 host, and the effects show on production Grafana.
+# Every printed Grafana link points at the gated host and carries no credentials.
+
+# Fails unless Places' own public host answers; the prod stack check covers only G4's Gateway.
+require_places_host() {
+  curl -s -o /dev/null --max-time 5 "$PROD_PLACES_URL/" || die "stack 'prod' is not up: nothing answers at $PROD_PLACES_URL"
+}
+
+# prod_compose ARGS...: runs docker compose in the production checkout on the EC2 host, over ssh.
+prod_compose() {
+  prod_ssh "cd $PROD_DIR && COMPOSE_FILE=docker-compose.yml:docker-compose.prod.yml docker compose $(printf '%q ' "$@")"
+}
+
+# Fails, before r2 stops anything, unless the EC2 host answers over ssh and runs both replicas.
+require_prod_replicas() {
+  local running service
+  running=$(prod_compose ps --status running --services) || die "cannot reach the production host over ssh ($PROD_SSH)"
+  for service in places-1 places-2; do
+    grep -qx "$service" <<<"$running" || die "production service '$service' is not running"
+  done
+}
+
+# "state exit-code health" of places-1 on the EC2 host, e.g. "exited 137" or "running 0 healthy".
+replica_state() { prod_compose ps -a --format '{{.State}} {{.ExitCode}} {{.Health}}' places-1; }
+state_is() { [ "$(replica_state | awk '{ print $1, $2 }')" = "$1" ]; }
+healthy() { [ "$(replica_state | awk '{ print $3 }')" = healthy ]; }
+
+# load N: sends N requests to GET /venues on the public host, 0.1 s apart, and prints a count per status.
+load() {
+  local i
+  for ((i = 0; i < $1; i++)); do
+    curl -s -o /dev/null --max-time 5 -w '%{http_code}\n' -H "authorization: Bearer $DEMO_VENUE_MANAGER_TOKEN" \
+      "$PROD_PLACES_URL/venues" || true
+    sleep 0.1
+  done | sort | uniq -c
+}
+
+# under_load ACTION...: runs ACTION one second into 40 requests, and fails unless every request answered 200.
+under_load() {
+  local counts
+  counts=$({ sleep 1 && "$@" >/dev/null 2>&1 || echo "1 action-failed"; } & load 40)
+  case $counts in *action-failed*) die "'$*' failed" ;; esac
+  echo "  requests during '$*':" $counts
+  printf '%s\n' "$counts" | awk '$2 != "200" { bad = 1 } END { exit bad }' || die "a request failed during '$*'"
+}
+
+restart_places_1() {
+  prod_compose start places-1 >/dev/null 2>&1 || die 'could not start places-1'
+  until_true 90 'places-1 to be healthy again' healthy
+}
+
 step_r2() {
-  require_local_containers
-  trap 'compose start places-1 >/dev/null 2>&1' EXIT
-  local since before
-  before=$(relay_lock_held_by places-1 && echo places-1 || echo places-2)
-  under_load compose kill places-1
-  state_is places-1 'exited 137' || die 'places-1 did not exit 137 after docker kill'
-  until_true 15 'places-2 to hold the outbox relay lock' relay_lock_held_by places-2
-  echo "  places-1 exited 137 and stays down (a manual kill skips restart: on-failure)"
-  echo "  places-2 holds the outbox relay lock (before the kill: $before)"
+  require_places_host
+  token DEMO_VENUE_MANAGER_TOKEN >/dev/null
+  require_prod_replicas
+  trap 'prod_compose start places-1 >/dev/null 2>&1' EXIT
+  local since
+  echo "  on $PROD_SSH: docker compose kill places-1"
+  under_load prod_compose kill places-1
+  state_is 'exited 137' || die 'places-1 did not exit 137 after docker kill'
+  echo '  places-1 exited 137 and places-2 answered every request'
   restart_places_1
   since=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-  under_load compose stop places-1
-  state_is places-1 'exited 0' || die 'places-1 did not exit 0 after docker stop'
-  logs_have places-1 "$since" 'Received shutdown signal; draining Places' || die 'places-1 logged no graceful shutdown'
+  echo "  on $PROD_SSH: docker compose stop places-1"
+  under_load prod_compose stop places-1
+  state_is 'exited 0' || die 'places-1 did not exit 0 after docker stop'
+  prod_compose logs --no-log-prefix --since "$since" places-1 2>/dev/null |
+    grep -F 'Received shutdown signal; draining Places' >/dev/null || die 'places-1 logged no graceful shutdown'
   echo '  places-1 drained and exited 0'
   restart_places_1
   trap - EXIT
   echo '  places-1 is healthy again'
+  echo "  Grafana: $PROD_GRAFANA_URL/d/places-overview"
 }
 
 step_traffic() {
-  local i
-  for ((i = 0; i < 30; i++)); do expect GET "$LOCAL_INTERNAL_URL/venues" 200 '' -H 'X-Service-Name: events'; done
+  require_places_host
+  local vm wrong i
+  vm=$(token DEMO_VENUE_MANAGER_TOKEN)
+  wrong=$(token DEMO_WRONG_ROLE_TOKEN)
+  for ((i = 0; i < 30; i++)); do expect GET "$PROD_PLACES_URL/venues" 200 '' -H "authorization: Bearer $vm"; done
   for ((i = 0; i < 10; i++)); do
-    expect GET "$LOCAL_PUBLIC_URL/venues" 401 ''
-    expect GET "$LOCAL_INTERNAL_URL/bookings?eventId=$(uuid)" 403 '' -H 'X-Service-Name: tickets'
-    expect GET "$LOCAL_INTERNAL_URL/no-such-route" 404 '' -H 'X-Service-Name: events'
+    expect GET "$PROD_PLACES_URL/venues" 401 ''
+    expect POST "$PROD_PLACES_URL/venues" 403 '' -H "authorization: Bearer $wrong" -H 'content-type: application/json' --data "$VENUE"
+    expect GET "$PROD_PLACES_URL/venues/$(uuid)" 404 '' -H "authorization: Bearer $vm"
   done
-  echo '  sent 30 x 200 (GET /venues), 10 x 401 (no token), 10 x 403 (tickets on /bookings), 10 x 404'
-  echo "  Grafana: $LOCAL_GRAFANA_URL/d/places-overview, panels O1 · Request Rate (req/s), O1 · Error Rate (4xx / 5xx), O1 · p95 Latency"
+  echo '  sent 30 x 200 (GET /venues), 10 x 401 (no token), 10 x 403 (POST /venues, wrong role), 10 x 404 (no such Venue)'
+  echo "  Grafana: $PROD_GRAFANA_URL/d/places-overview, panels O1 · Request Rate (req/s), O1 · Error Rate (4xx / 5xx), O1 · p95 Latency"
 }
 
-# The lines Loki holds for a correlation id, oldest first, as "replica  message".
-loki_lines() {
-  curl -s -G --max-time 10 "$LOCAL_LOKI_URL/loki/api/v1/query_range" \
-    --data-urlencode "query={application=\"places\"} |= \"$1\"" --data-urlencode since=1h --data-urlencode limit=100 |
-    jq -r '[.data.result[] | .stream.replica as $r | .values[] | [.[0], $r, (.[1] | fromjson? // {} | .msg // .message // "?")]]
-           | sort_by(.[0]) | .[] | "\(.[1])  \(.[2])"'
-}
-loki_has() { loki_lines "$1" | grep -F "$2" >/dev/null; }
+# header NAME: prints the value of response header NAME from HEADERS (curl -D output).
+header() { printf '%s\n' "$HEADERS" | tr -d '\r' | awk -v n="$1" 'tolower($1) == tolower(n) ":" { print $2 }'; }
 
 step_o2() {
-  local venue cid
-  venue=$(seed_venue)
+  require_places_host
+  local vm cid status trace_id link
+  vm=$(token DEMO_VENUE_MANAGER_TOKEN)
   cid=demo-$(date +%s)
-  book "$cid" "$venue"
-  until_true 30 "Loki to hold the published message of $cid" loki_has "$cid" 'Published outbox message'
-  loki_has "$cid" 'Wrote outbox message' || die "Loki has no 'Wrote outbox message' line for $cid"
-  echo "  Loki, {application=\"places\"} |= \"$cid\":"
-  loki_lines "$cid" | sed 's/^/    /'
-  echo "  Grafana: $LOCAL_GRAFANA_URL/d/places-overview?var-correlation_id=$cid"
+  HEADERS=$(curl -s -o /dev/null -D - --max-time 10 -H "authorization: Bearer $vm" -H "X-Correlation-Id: $cid" \
+    "$PROD_PLACES_URL/venues") || die "GET $PROD_PLACES_URL/venues: no response"
+  status=$(printf '%s\n' "$HEADERS" | awk 'NR == 1 { print $2 }')
+  [ "$status" = 200 ] || die "GET $PROD_PLACES_URL/venues with X-Correlation-Id: $cid answered $status"
+  [ "$(header X-Correlation-Id)" = "$cid" ] || die "Places did not answer X-Correlation-Id: $cid back"
+  # traceresponse (W3C Trace Context Level 2): 00-<trace id>-<span id>-<flags>.
+  trace_id=$(header traceresponse | cut -d- -f2)
+  echo "  GET /venues with X-Correlation-Id: $cid answered 200${trace_id:+, trace $trace_id}"
+  link="$PROD_GRAFANA_URL/d/places-request-trace?var-correlation_id=$cid"
+  if [ -n "$trace_id" ]; then
+    link="$link&var-trace_id=$trace_id"
+  else
+    echo '  Places sent no traceresponse header: pick the trace in the dashboard'
+  fi
+  echo "  Grafana (O2 Request trace, behind the observability login): $link"
 }
 
 step_diagram() {
@@ -700,7 +679,7 @@ step_communication() {
 # Fetch fresh tokens once per local step. Explicit tokens still take priority.
 prepare_local_tokens() {
   local required=DEMO_VENUE_MANAGER_TOKEN var
-  if [ "$1" = security ]; then required="$required DEMO_WRONG_ROLE_TOKEN"; fi
+  case $1 in security|traffic) required="$required DEMO_WRONG_ROLE_TOKEN" ;; esac
   for var in $required; do
     if [ -n "${!var:-}" ]; then continue; fi
     if [ "$LOCAL_PUBLIC_URL" != http://localhost:8080 ] && [ "$USERS_URL" = "$GATEWAY" ]; then
@@ -894,7 +873,7 @@ run_step() {
   (
     # Report missing services even if the integrated Gateway itself is down.
     if [ "$stack" != integrated ]; then require_stack "$stack"; fi
-    case $name in ops|compose|security|event) prepare_local_tokens "$name" ;; esac
+    case $name in ops|compose|security|event|r2|traffic|o2) prepare_local_tokens "$name" ;; esac
     if declare -F "step_$name" >/dev/null; then
       "step_$name"
     else
