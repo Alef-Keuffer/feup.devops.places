@@ -8,6 +8,7 @@
 # revision (e.g. dcd3033) to recount an earlier snapshot. Run it inside the repository's clone.
 # Read-only: it reads the local Git history and asks GitHub through gh; it changes neither.
 # Needs git, gh (logged in) and awk. Works with macOS's bash 3.2.
+# PM_DELIVERY2_BASE overrides the commit after which Delivery 2 starts (default aaacfc5).
 #
 # How it counts. Each first-parent commit of REV is one change, the initial commit included. A change
 # came through a pull request when its subject names one that GitHub lists as merged:
@@ -39,6 +40,7 @@ TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
 
 # --- Incomplete history ---
+git rev-parse --git-dir >/dev/null 2>&1 || die "not inside a Git repository: run it in the repository's clone"
 [ "$(git rev-parse --is-shallow-repository)" = false ] ||
   die "the clone is shallow, so the history is incomplete: run git fetch --unshallow"
 sha=$(git rev-parse --verify --quiet "$REV^{commit}") || die "unknown revision $REV: run git fetch"
