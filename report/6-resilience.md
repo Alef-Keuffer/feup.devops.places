@@ -1,6 +1,6 @@
 # Resilience patterns
 
-Places must keep taking Bookings when something it depends on fails. We implement two patterns, each against a different failure: the outbox against the loss of the message broker (R1), and two replicas behind a proxy against the loss of one Places process (R2). Both run on one laptop with `docker compose up`, and both demos run on production (ADR-0014).
+Places must keep taking Bookings when something it depends on fails. We implement two patterns, each against a different failure: the outbox against the loss of the message broker (R1), and two replicas behind a proxy against the loss of one Places process (R2). A third pattern, beyond the two the rubric asks for, keeps search working while Reviews is down (ADR-0002). R1 and R2 run on one laptop with `docker compose up`, and both demos run on production (ADR-0014).
 
 | | R1 | R2 |
 |------------------|-----------------------------------------|-----------------------------------------|
@@ -56,3 +56,20 @@ Limits. `docker kill` is a manual stop, so Docker applies neither `restart: on-f
 1. `docker compose kill places-1`: every request answers `200`, and the container exits `137`. If `places-1` held the outbox lock, `docker compose logs places-2` shows `Acquired outbox relay leader advisory lock`. The script then starts `places-1` and waits until it is healthy.
 2. `docker compose stop places-1`: every request answers `200`, the log shows `Received shutdown signal; draining Places`, and the container exits `0`. The script starts `places-1` again.
 3. In the production *O1 · Request Rate (req/s)* panel, which splits by replica, the stopped replica's line drops to zero and the other's rises.
+
+## Beyond the rubric: a Reviews outage does not stop search
+
+The rubric asks for two patterns. This third one follows a decision from Delivery 1 (ADR-0002), and it covers a failure that R1 and R2 do not: the loss of Reviews.
+
+A Venue's Rating belongs to Reviews (G1), which runs on G1's Render deployment (ADR-0013), outside our control, and can be slow or down. If search asked Reviews for each Venue's Rating, every search would wait on Reviews and fail with it, against NFR-7, and the minimum Rating filter could not be part of the SQL query. Each synchronous call to another service lowers availability [@richardson2019, sec. 3.4.1]^["If you want to maximize availability, you must minimize the amount of synchronous communication." (p. 104)].
+
+Places keeps a copy of each Rating in its own `venue` table (`rating_average`, `rating_stamped_at`), Richardson's replicated data [@richardson2019, sec. 3.4.2]^["A service maintains a replica of the data that it needs when processing requests." (p. 105)]. Richardson keeps the replica current from the events that the service owning the data publishes. Reviews publishes none, so `refreshRatings` (`src/workers/refresh-ratings.ts`) reads every Rating with one `GET /api/v1/ratings/venues` when Places starts and then every five minutes (`RATINGS_REFRESH_INTERVAL_MS`, 300000 ms by default). Search, the minimum Rating filter and `getVenue` read only the copy, and no request to Places calls Reviews.
+
+- **A failed refresh changes nothing.** A refresh fails when Reviews does not answer within 3 s (`AbortSignal.timeout`), answers a status other than `2xx`, or sends JSON that does not parse or does not match the expected list. Places logs a warning and leaves every Rating as it was, and the next tick tries again. A successful refresh writes in one transaction, so a database error halfway through also leaves the copy as it was.
+- **Only an answer changes the copy.** An answer replaces a Rating only with one stamped no earlier, and removes the Rating of a Venue missing from it when that Rating is stamped no later than the answer's `Date` header (Messaging and collaborations, FR-33, FR-34).
+- **A Rating does not expire.** While Reviews is down, each Venue keeps the Rating it holds, however old, and the minimum Rating filter goes on using it. A Venue that has no Rating keeps none, so a search with a minimum Rating leaves it out (FR-14) until a refresh reads one.
+- **Startup does not wait for Reviews.** The first refresh runs in the background, so a replica serves requests whether Reviews answers or not. When `REVIEWS_URL` is unset, the worker does nothing.
+
+Limits. While Reviews is down, a Rating can be older than five minutes, and a review removed in Reviews stays in the Rating until Reviews answers again. Both replicas run the refresh, and the stamp rule keeps an older answer saved later from rolling a Rating back (ADR-0002).
+
+**Evidence.** `tests/ratings.test.ts` checks that a refresh keeps every Rating unchanged and logs one warning on an HTTP `500`, a timeout, malformed JSON and an invalid payload (the four tests named *keeps cached Ratings untouched and logs a warning on …*). The test *search, the minimum Rating filter and getVenue keep serving the cached Rating after a failed refresh* lets a refresh fail on a `503`, then calls `GET /venues/{venueId}` and `GET /venues?city=Porto&minRating=4.5` and gets the Venue with its cached Rating from both. The pattern has no demo step, because Reviews is G1's deployment and we cannot stop it (ADR-0012).
