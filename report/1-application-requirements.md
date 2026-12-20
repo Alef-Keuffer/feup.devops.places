@@ -17,6 +17,7 @@ The report uses these terms with these meanings only.
 | Listed | A Venue that appears in search and accepts new Bookings. A Venue is Listed as soon as it is submitted. |
 | Unlisted | A Venue its Venue Manager has taken out of search. It accepts no new Bookings, but its existing Bookings stand. |
 | Booking | A Venue reserved for one Event over consecutive whole days. An Event holds at most one Booking, and a Venue is available exactly when no Booking overlaps the requested days. |
+| Rebooking | A Booking request that replaces its Event's Booking with a new one: either the old Booking is cancelled and the new one is created, or nothing changes. |
 | Rating | The average of a Venue's reviews, as Places last read it from Reviews (G1). |
 
 ## Actors
