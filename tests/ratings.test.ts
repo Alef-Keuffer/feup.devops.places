@@ -2,10 +2,13 @@ import { randomUUID } from 'node:crypto';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { PostgreSqlContainer, type StartedPostgreSqlContainer } from '@testcontainers/postgresql';
+import { exportSPKI, generateKeyPair } from 'jose';
 import type pg from 'pg';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { createApps } from '../src/app.js';
 import { migrate } from '../src/db/migrate.js';
 import { createPool } from '../src/db/pool.js';
+import { venueRoutes } from '../src/venues/routes.js';
 import {
   refreshRatingsOnce,
   startRatingsRefreshWorker,
@@ -382,5 +385,54 @@ describe('startRatingsRefreshWorker', () => {
     expect(reviews.requests.length).toBe(1);
     expect(warnings).toEqual([]);
     expect(await getVenueRating(venue)).toEqual({ average: 4.9, stampedAt: stamped });
+  });
+});
+
+describe('the cached Rating while Reviews fails', () => {
+  let reviews: FakeReviewsServer | undefined;
+  let server: http.Server | undefined;
+
+  afterEach(async () => {
+    await reviews?.close();
+    reviews = undefined;
+    if (server) {
+      const s = server;
+      s.closeAllConnections();
+      await new Promise((resolve) => s.close(resolve));
+      server = undefined;
+    }
+  });
+
+  it('search, the minimum Rating filter and getVenue keep serving the cached Rating after a failed refresh', async () => {
+    const venue = await insertVenue({ average: 4.6, stampedAt: '2026-12-10T10:00:00.000Z' });
+    reviews = await startFakeReviewsServer((_req, res) => {
+      res.statusCode = 503;
+      res.end('Service Unavailable');
+    });
+    const { logger } = createMemoryLogger();
+    expect(await refreshRatingsOnce(pool, reviews.url, { logger })).toBe(false);
+
+    const { publicKey } = await generateKeyPair('RS256');
+    const apps = createApps({
+      jwt: {
+        issuer: 'https://auth.example.test',
+        audience: 'dcn-event-platform',
+        publicKeyPem: await exportSPKI(publicKey),
+      },
+      venues: venueRoutes(pool),
+    });
+    server = await new Promise<http.Server>((resolve) => {
+      const s = apps.internal.listen(0, () => resolve(s));
+    });
+    const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    const get = (path: string) => fetch(base + path, { headers: { 'X-Service-Name': 'events' } });
+
+    const one = await get(`/venues/${venue}`);
+    expect(one.status).toBe(200);
+    expect(await one.json()).toMatchObject({ id: venue, rating: 4.6 });
+
+    const found = await get('/venues?city=Porto&minRating=4.5');
+    expect(found.status).toBe(200);
+    expect(await found.json()).toEqual([expect.objectContaining({ id: venue, rating: 4.6 })]);
   });
 });
