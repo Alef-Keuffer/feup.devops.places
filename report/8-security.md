@@ -34,9 +34,9 @@ An `admin` has no extra rights in Places. The ownership check on Venue operation
 
 ## Two listeners and production internal host
 
-The public listener (`:3000`) serves only `/venues*`, accepts only Bearer tokens and answers `401` to any request with `X-Service-Name`. The internal listener (`:3001`) also serves `/bookings*`, `/metrics` and `/health/*`, and accepts `X-Service-Name` as the identity of Events and Tickets, because Events and Tickets send nothing else. Nginx exposes them as `:8080` and `:8081`, and only `:8080` is meant for the Gateway. On G4's integrated Compose stack, the internal listener (`g5-places:3001`) stays on the private network (ADR-0011, decision 3); on the local stack (`docker-compose.yml`), Nginx binds `:8081` on the host for local testing.
+The public listener (`:3000`) serves only `/venues*`, accepts only Bearer tokens and answers `401` to any `/venues*` request with `X-Service-Name` and `404` to `/bookings*`. The internal listener (`:3001`) also serves `/bookings*`, `/metrics` and `/health/*`, and accepts `X-Service-Name` as the identity of Events and Tickets, because Events and Tickets send nothing else. Nginx exposes them as `:8080` and `:8081`, and only `:8080` is meant for the Gateway. On G4's integrated Compose stack, the internal listener (`g5-places:3001`) stays on the private network (ADR-0011, decision 3); on the local stack (`docker-compose.yml`), Nginx binds `:8081` on the host for local testing.
 
-In production (`docker-compose.prod.yml` and `Caddyfile`, ADR-0011 decision 4 and ADR-0013), G2 Events (`51.21.190.127`) and G3 Ticketing (`13.53.98.231`) run on separate EC2 instances and cannot reach a private Compose network, yet their production services call our internal listener (`POST /bookings`, `GET /bookings`, `DELETE /bookings/{bookingId}`, and `GET /venues*` for G2; `GET /venues/{venueId}` for G3). Caddy therefore terminates TLS with Let's Encrypt certificates for three `sslip.io` hosts and is the only container bound to host ports `80` and `443` (IPv4 `0.0.0.0` only, so Docker's userland proxy preserves the caller's IPv4 address):
+In production (`docker-compose.prod.yml` and `Caddyfile`, ADR-0011 decision 4 and ADR-0013), G2 Events (`51.21.190.127`) and G3 Ticketing (`13.53.98.231`) run on separate EC2 instances and cannot reach a private Compose network, yet their services call our internal listener (`POST /bookings`, `GET /bookings`, `DELETE /bookings/{bookingId}`, and `GET /venues*` for G2; `GET /venues/{venueId}` for G3). Caddy therefore terminates TLS with Let's Encrypt certificates for three `sslip.io` hosts and is the only container bound to host ports `80` and `443` (IPv4 `0.0.0.0` only, so Docker's userland proxy preserves the caller's IPv4 address):
 
 - **`PUBLIC_HOST`** (<https://places.16-170-80-134.sslip.io>): proxies to `nginx:8080` (the public listener) and serves as G4's `g5Url`.
 - **`INTERNAL_HOST`** (<https://places-internal.16-170-80-134.sslip.io>): proxies to `nginx:8081` (the internal listener) behind an IP allowlist. In `Caddyfile`, the matcher `@outsider not remote_ip 51.21.190.127 13.53.98.231` triggers `respond @outsider 403`, refusing every other source before `reverse_proxy nginx:8081`. The `remote_ip` matcher matches the IP address of the immediate peer, and `not` inverts it [@caddy-matchers]^["By remote IP address (i.e. the IP address of the immediate peer or the address set via PROXY protocol)."; "This matcher is commonly paired with the `not` matcher to invert the match."].
@@ -46,11 +46,11 @@ Places' application code is unchanged: it still trusts `X-Service-Name` on `:300
 
 ### When a peer changes address
 
-G2 will give us advance notice of changes to its auto-assigned address. G3 has yet to confirm whether its address is an Elastic IP. We follow the procedure in `docs/demo-runbook.md` when an address changes.
+G2 will give us advance notice of changes to its auto-assigned address. G3 has yet to confirm whether its address is an Elastic IP, and that Ticketing's production `PLACES_URL` points to the internal host. We follow the procedure in `docs/demo-runbook.md` when an address changes.
 
 1. Coordinate any planned stop/start with the peer and remove the old address from Caddy's live allowlist before release. If the address has already changed, remove the old entry immediately.
 2. Confirm the replacement address with the peer, update the allowlist in `Caddyfile`, redeploy and verify that Caddy has loaded the change.
-3. Ask G2 to repeat `GET /venues` with `X-Service-Name: events` against the production internal host from its EC2 instance and confirm `200`. Repeat the same request from outside the allowlist and confirm `403`.
+3. Ask the peer whose address changed to repeat its own call against the production internal host from its EC2 instance and confirm `200`: G2 `GET /venues` with `X-Service-Name: events`, G3 `GET /venues/{venueId}` with `X-Service-Name: tickets`. Repeat the same request from outside the allowlist and confirm `403`.
 
 ## Alternatives considered
 

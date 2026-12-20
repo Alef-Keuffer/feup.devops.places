@@ -74,7 +74,7 @@ We rejected running only on Group 4's integrated Compose for G1 and G2, because 
 | Stack | Configuration files | Rubric items | `scripts/demo.sh` steps |
 |-----------------|-------------------------------|---------------|-----------------------------------|
 | **Production** (AWS EC2 `c7i-flex.large`) | `docker-compose.yml`, `docker-compose.prod.yml`, `Caddyfile`, deployed via `scripts/deploy.sh` | G1, G2, I6, R1, R2, O1, O2 | `scenario` (G1, G2, I6), `r1` (R1), `r2` (R2), `traffic` (O1), `o2` (O2) |
-| **Local** (fresh clone) | `docker-compose.yml` | I1--I5, I7, I8, supplementary I6, A1--A5 | `ops` (I1, A2), `compose` (I5), `openapi` (I2), `security` (I3), `event` (supplementary I6, A4), `ci` (I7, I4, I8), `diagram` (A1), `data` (A3), `communication` (A4), `tokens` (A5) |
+| **Local** (fresh clone) | `docker-compose.yml` | I1--I5, I7, I8, supplementary I6, A1--A5 | `health` (no rubric item), `ops` (I1, A2), `compose` (I5), `openapi` (I2), `security` (I3), `event` (supplementary I6, A4), `ci` (I7, I4, I8), `diagram` (A1), `data` (A3), `communication` (A4), `tokens` (A5) |
 | **Integrated** (G4 shared Compose) | Group 4's `compose.integration.yaml` (`dcn-integration`) | G3, A1 | `integrated` |
 
 : The three stacks Places runs on, the rubric items each demonstrates, and the corresponding `scripts/demo.sh` steps (matching `scripts/demo.sh plan`). \label{tab:stacks}
@@ -114,7 +114,7 @@ Because Group 2 Events (`51.21.190.127`) and Group 3 Ticketing (`13.53.98.231`) 
 
 On 15 December 2026, Group 2 confirmed that Events' production `PLACES_API_URL` points to the internal host. From Group 2's EC2 instance, `GET /venues` with `X-Service-Name: events` returned `200`. This check verified only access to the internal host. The full scenario passed separately on 15 December 2026 at 19:43 UTC: `scripts/demo.sh scenario` (revision `24b5bf1`) ran through Group 4's Gateway with the live Events and Billing services. The Event and Billing's venue charge both became `CANCELLED`, and the cached Rating matched Reviews'.
 
-Group 2 also confirmed that EC2 auto-assigned `51.21.190.127`. The address survives a reboot but may change if the instance is stopped and started again. Group 2 plans to keep the instance running and will notify us before any address change. Group 3 has yet to confirm whether `13.53.98.231` is an Elastic IP.
+Group 2 also confirmed that EC2 auto-assigned `51.21.190.127`. The address survives a reboot but may change if the instance is stopped and started again. Group 2 plans to keep the instance running and will notify us before any address change. Group 3 has yet to confirm whether `13.53.98.231` is an Elastic IP, and that Ticketing's production `PLACES_URL` points to the internal host.
 
 Putting the allowlist in Caddy keeps Places' application code unchanged and avoids breaking changes to Group 2 and Group 3 days before the deadline, while TLS protects `X-Service-Name` traffic in transit. This design trusts every process on either peer host and depends on Caddy enforcing the current allowlist (ADR-0011, decision 4). A per-caller shared secret (`X-Service-Key`) remains the upgrade path.
 

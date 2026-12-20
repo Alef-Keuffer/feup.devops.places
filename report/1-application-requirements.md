@@ -423,7 +423,7 @@ Each non-functional requirement comes with the measure that decides whether Plac
 
 ## Scope
 
-Delivery 1 covers the Venue catalogue with its Rooms, Listed and Unlisted Venues, search and availability, Bookings and their cancellation from either side, the Ratings Places keeps, and the messages Places exchanges with the other groups.
+Deliveries 1 and 2 cover the Venue catalogue with its Rooms, Listed and Unlisted Venues, search and availability, Bookings and their cancellation from either side, the Ratings Places keeps, and the messages Places exchanges with the other groups.
 
 The following are out of scope. Where another group or a later delivery covers an item, the table says so.
 
@@ -437,12 +437,12 @@ The following are out of scope. Where another group or a later delivery covers a
 | Checking the Event's expected attendance against the Venue's capacity | Capacity is a search filter; the Promoter sets the ticket cap, which can change after booking (FR-21). |
 | Hourly, seasonal or per-date pricing | Price per day only (FR-22). |
 | Distance search, keyword search and equipment filters | Not offered (FR-11). |
-| Blocking days outside Bookings, such as for maintenance or rentals made outside the platform | Not in delivery 1; question L1 asks the professor. |
+| Blocking days outside Bookings, such as for maintenance or rentals made outside the platform | Not in deliveries 1 or 2; question L1 asks the professor. |
 | Creating bills | Billing (G3) creates the bill from *Booking confirmed* (FR-24). |
 | Cancelling bills, refunds and cancellation fees | Billing (G3) cancels an unpaid bill when *Booking cancelled* arrives. For delivery 1 it refunds no paid bill and charges no fee, whoever cancelled the Booking. |
 | Paying the Venue Manager a Booking's amount | Billing (G3) collects the amount but pays no one out in delivery 1, and keeps `venueManagerId` on each bill. |
 | Deciding who may rate a Venue, and computing Ratings | Reviews (G1), which reads none of Places' messages. Places reads each Venue's Rating from it (FR-33). |
 | Authenticating users | Users (G4) issues RS256 JWTs; the Gateway validates them at the edge and forwards `Authorization: Bearer <jwt>`, and Places verifies the token against Users' JWKS (FR-35). |
 | Acting on *Event scheduled* or *Event ended* | Places ignores them (FR-27). |
-| *Venue updated*, a message telling other groups that a Venue's details changed | Not in delivery 1: Events reads a Venue with `GET /venues/{venueId}` when it needs it. A candidate for a later delivery. |
+| *Venue updated*, a message telling other groups that a Venue's details changed | Not in deliveries 1 or 2: Events reads a Venue with `GET /venues/{venueId}` when it needs it. A candidate for a later delivery. |
 | Deploying and operating Places (DevOps operations) | Covered in Delivery 2 (Integration, Resilience patterns and Observability patterns). In this report, "system operations" still means the fifteen domain commands and queries Places handles. |

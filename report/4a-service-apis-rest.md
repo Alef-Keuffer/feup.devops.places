@@ -49,8 +49,8 @@ Both the Gateway and Places authenticate user requests (ADR-0011, which supersed
 
 Places checks every request in three steps:
 
-1. A request on the public listener without a valid Bearer token, or on the internal listener with neither a valid Bearer token nor an allowed `X-Service-Name`, is rejected as unauthenticated, with 401 (FR-35).
-2. A caller whose role or service name isn't permitted by Table \ref{tab:endpoints} — for example a user without `venue-manager` calling `POST /venues`, or a service calling an endpoint it isn't allowed — is rejected as forbidden, with 403 (FR-37).
+1. A request on the public listener without a valid Bearer token or with any `X-Service-Name`, or on the internal listener with neither a valid Bearer token nor an `X-Service-Name`, is rejected as unauthenticated, with 401 (FR-35).
+2. A caller whose role or service name isn't permitted by Table \ref{tab:endpoints} — for example a user without `venue-manager` calling `POST /venues`, or a service calling an endpoint it isn't allowed — is rejected as forbidden, with 403 (FR-36, FR-37).
 3. Where only the Venue's Venue Manager may call the endpoint, Places checks both the `venue-manager` role and that the token's `sub` equals the Venue's Venue Manager, and rejects any other caller as forbidden, with 403 (FR-36).
 
 Places enforces both the `venue-manager` role and per-Venue ownership itself. Richardson leaves instance-based checks to the service, as when a query can only be invoked by the consumer who placed the Order or by a customer service agent helping them, because a gateway can typically check only roles against URL paths, and a check on one object needs the service's domain logic [@richardson2019, ch. 11]^["The other place to implement authorization is in the services." (p. 356); "the getOrderDetails() query can only be invoked by the consumer who placed the Order (an example of instance-based security) and a customer service agent who is helping the consumer." (p. 356); "the API gateway can typically only implement role-based access to URL paths." (p. 356); "It’s generally not practical for the API gateway to implement ACLs that control access to individual domain objects, because that requires detailed knowledge of a service’s domain logic." (p. 356)]. Promoter and Venue Manager stay the two classes of user in the Actors table, told apart by the tasks they perform, as Wiegers and Beatty identify user classes, and one user can belong to both [@wiegers2013, ch. 6]^["A better way to identify user classes is to think about the tasks that various users will perform with the system." (p. 103); "An individual can belong to multiple user classes." (p. 102)].
@@ -79,7 +79,7 @@ Every rejection that the System operations section names maps to one error respo
 | Status | Problem type | When |
 |--------|-----------------------------------|----------------------------------------------------|
 | 400 | `about:blank` | A parameter or the body is malformed or out of range: for instance, a search whose number of days is less than 1 or longer than its window (FR-13), or a Booking request whose last day is before its first day, or whose first day has passed (FR-20). |
-| 401 | `about:blank` | The request carries no valid Bearer token and no allowed `X-Service-Name` (FR-35). |
+| 401 | `about:blank` | The request carries no valid Bearer token and no `X-Service-Name`, or carries `X-Service-Name` on the public listener (FR-35). |
 | 403 | `about:blank` | The caller lacks the `venue-manager` role, isn't the Venue's Venue Manager, or is a service calling an endpoint it isn't allowed (FR-36, FR-37). |
 | 404 | `about:blank` | No Venue or Booking has the id in the path, or the Booking isn't at that Venue. |
 | 409 | `/problems/days-taken` | A Booking of the Venue overlaps the requested days (FR-18). |
