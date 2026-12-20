@@ -2,7 +2,14 @@
 
 Group 5's work on the Places subsystem of the Event Management system (DevOps and Cloud Computing): the catalogue of Venues and the calendar of their Bookings.
 
-Graders: the [grader panel](https://alef-keuffer.github.io/feup.devops.places/) shows the live dashboards, the API docs and the state of CI and production, one section per rubric item.
+Links:
+
+- [Grader panel](https://alef-keuffer.github.io/feup.devops.places/): the live dashboards, the API docs and the state of CI and production, one section per rubric item.
+- [Report](https://github.com/Alef-Keuffer/feup.devops.places/releases/latest): the PDF on the latest release.
+- [API docs](https://alef-keuffer.github.io/feup.devops.places/api/): Places' REST API, on GitHub Pages.
+- [![CI](https://github.com/Alef-Keuffer/feup.devops.places/actions/workflows/ci.yml/badge.svg)](https://github.com/Alef-Keuffer/feup.devops.places/actions/workflows/ci.yml)
+
+In the repository:
 
 - `report/`: the Delivery 1 report, one Markdown file per section.
 - `GLOSSARY.md`: the terms the report and the code use.
