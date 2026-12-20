@@ -20,6 +20,11 @@ jobs:
 
   pdf:
     runs-on: ubuntu-24.04
+    # report/pm-evidence.lua asks GitHub for the merged pull requests and the issues.
+    permissions:
+      contents: read
+      issues: read
+      pull-requests: read
     env:
       TEX_PACKAGES: lmodern texlive-xetex texlive-latex-extra texlive-pictures texlive-fonts-recommended
     steps:
@@ -64,6 +69,8 @@ jobs:
           fi
           pandoc -d report/pandoc.yaml -o "report/${version}.pdf"
           echo "filename=${version}.pdf" >> "$GITHUB_OUTPUT"
+        env:
+          GH_TOKEN: ${{ github.token }}
       - uses: actions/upload-artifact@v7
         with:
           name: ${{ steps.pdf.outputs.filename }}

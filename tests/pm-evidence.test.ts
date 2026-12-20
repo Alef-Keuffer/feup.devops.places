@@ -85,7 +85,7 @@ const ALL_ASSIGNED: Issue[] = [
 
 /**
  * A fake `gh` on PATH. It answers `--jq` filters with the output the real filter gives: GitHub's main sha,
- * one number per merged PR, and "number state login,login" per issue.
+ * one number per merged PR, "number state login,login" per issue, and the repository's address.
  */
 function fakeGh(opts: { mainSha?: string; merged: number[]; issues?: Issue[] }): Record<string, string> {
   const dir = temp('pm-gh-');
@@ -99,6 +99,7 @@ function fakeGh(opts: { mainSha?: string; merged: number[]; issues?: Issue[] }):
     `#!/bin/sh
 case "$*" in
   "api repos/{owner}/{repo}/commits/main"*) echo '${opts.mainSha ?? ''}' ;;
+  "api repos/{owner}/{repo} --jq .html_url") echo 'https://github.com/org/repo' ;;
   "api --paginate repos/{owner}/{repo}/pulls?state=closed"*) cat '${dir}/merged' ;;
   "api --paginate repos/{owner}/{repo}/issues?state=all"*) cat '${dir}/issues' ;;
   *) echo "unexpected gh $*" >&2; exit 1 ;;
@@ -247,5 +248,32 @@ describe('pm-evidence.sh', () => {
     const shallow = await pm(clone, [], { ...gh, PM_DELIVERY2_BASE: base });
     expect(shallow.code).not.toBe(0);
     expect(shallow.stderr).toContain('the clone is shallow');
+  });
+
+  it('prints the report\'s figures as Markdown, in the two parts report/pm-evidence.lua fills, and shows a share below 80% without failing', async () => {
+    const h = history().direct('Initial commit').merge(1).squash(2, DANIELLA).direct('docs: grilling session (#9)', SERGIO);
+    const base = h.git(['rev-parse', 'main~2']);
+    const issues: Issue[] = [
+      { number: 1, state: 'closed', assignees: ['Alef-Keuffer'] },
+      { number: 9, state: 'open', assignees: [] },
+    ];
+    const { code, stdout, stderr } = await pm(h.dir, ['--markdown', 'main'], {
+      ...fakeGh({ merged: [1, 2], issues }),
+      PM_DELIVERY2_BASE: base,
+    });
+    expect(stderr).toBe('');
+    expect(code).toBe(0);
+    const [share, members, rest] = stdout.split('\n<!-- pm-members -->\n');
+    expect(rest).toBeUndefined();
+    const short = h.git(['rev-parse', '--short', 'main']);
+    expect(share).toContain(`at revision [\`${short}\`](https://github.com/org/repo/commit/${h.head()}):`);
+    expect(share).toContain('| Full history | 2 | 4 | 50.00% |');
+    expect(share).toContain(`| Delivery 2 (after \`${base}\`) | 1 | 2 | 50.00% |`);
+    expect(share).toMatch(/^: Changes that reached `main` through pull requests, at `\w+` on \d+ \w+ \d{4}\. \\label\{tab:pr-share\}$/m);
+    expect(share).toMatch(/2 reached `main` directly\. Uncertain matches among them: \[`\w{7}`\]\(https:\/\/github\.com\/org\/repo\/commit\/\w{40}\) `` docs: grilling session \(#9\) ``\.\n$/);
+    expect(members).toContain('Alef Keuffer 3, Daniella De León 1, Al Mahmud Sarker 0, Sergio Miguel Cardoso Almeida 1 and Afonso da Cruz Pimenta 0.');
+    expect(members).toContain('Assigned issues: Alef Keuffer 1, Daniella De León 0,');
+    expect(members).toContain('`` feat: change 2 (#2) `` (Daniella De León);');
+    expect(members).toContain('Of 2 issues, 1 have an assignee. The 1 without one are [#9](https://github.com/org/repo/issues/9) (open).');
   });
 });
