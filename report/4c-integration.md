@@ -137,37 +137,33 @@ The [ruleset](https://github.com/Alef-Keuffer/feup.devops.places/rules/29625317)
 
 **Green `main`.** At revision `8433134` (16 December 2026), [run 49763518335](https://github.com/Alef-Keuffer/feup.devops.places/actions/runs/49763518335) for the latest commit on `main` passed all four jobs.
 
-**Demo.** `scripts/demo.sh ci` asks GitHub for the latest commit on `main` and opens the CI run for that commit. It fails if the commit has no run, if the run is still in progress, or if the run did not succeed; it never falls back to an older green run. It then opens run 49141166944 and checks that the run still qualifies: its test step failed, and its log shows a failing test or coverage below 50%. If the run is missing or does not qualify, the step fails and says why. The step does not search for the newest failed run, which could have failed on lint, the secret scan or the runner. It then runs the I4 and I8 checks: `gitleaks` over the whole history, the issues and the merged pull requests. On 16 December 2026 we ran it at revision `5d92447`, and it passed. It opened run 49763518335 for commit `8433134` on `main` and run 49141166944, which failed on the assertion above.
+**Demo.** `scripts/demo.sh ci` asks GitHub for the latest commit on `main` and opens the CI run for that commit. It fails if the commit has no run, if the run is still in progress, or if the run did not succeed; it never falls back to an older green run. It then opens run 49141166944 and checks that the run still qualifies: its test step failed, and its log shows a failing test or coverage below 50%. If the run is missing or does not qualify, the step fails and says why. The step does not search for the newest failed run, which could have failed on lint, the secret scan or the runner. It then runs the I4 and I8 checks: `gitleaks` over the whole history, the issues, the merged pull requests and `scripts/pm-evidence.sh` (Section \ref{project-management-i8}). On 16 December 2026 we ran it at revision `5d92447`, and it passed. It opened run 49763518335 for commit `8433134` on `main` and run 49141166944, which failed on the assertion above.
 
 ## Project management (I8)
 
 We track work in [GitHub issues](https://github.com/Alef-Keuffer/feup.devops.places/issues) and bring changes to `main` through [pull requests](https://github.com/Alef-Keuffer/feup.devops.places/pulls?q=is%3Apr+is%3Amerged). The rubric asks for more than 80% of changes to reach `main` through pull requests, so we measure that share from the history.
 
-**How we count.** Each first-parent commit on `main` is one change, including the initial commit. A change counts as a pull request when its subject names a pull request that GitHub lists as merged: `Merge pull request #N` for a merge commit, or a trailing `(#N)` for a squash merge. Every other first-parent commit is a direct change. We match on the subject because the repository's history was rewritten, so GitHub's merge commit ids no longer match the old merges. The figure must be strictly greater than 80% before rounding. These commands reproduce it from a full clone:
+**How we count.** [`scripts/pm-evidence.sh`](https://github.com/Alef-Keuffer/feup.devops.places/blob/delivery-2/scripts/pm-evidence.sh) computes the figures from a full clone. It only reads the Git history and asks GitHub through `gh`. Each first-parent commit on `main` is one change, including the initial commit. A change counts as a pull request when its subject names a pull request that GitHub lists as merged: `Merge pull request #N` for a merge commit, or a trailing `(#N)` for a squash merge. Every other first-parent commit is a direct change. We match on the subject because the repository's history was rewritten, so GitHub's merge commit ids no longer match the old merges. The script reads every page of GitHub's merged pull requests and issues, so no list is cut off at a page limit. A subject that names `#N` when GitHub lists no merged pull request `#N`, or names one an earlier change already counted, is an uncertain match. It counts as a direct change, and the script lists it for a person to check. The script compares the figure as integers, so it must be strictly greater than 80% before any rounding. It refuses to count a shallow clone, and it refuses when the local `origin/main` differs from `main` on GitHub. In both cases the history it would count is incomplete. For Delivery 2 it counts again after `aaacfc5`, the merge of PR #52. To refresh the snapshot before submission, run:
 
 ```sh
-gh pr list --state merged --limit 1000 --json number --jq '.[].number' > merged.txt
-git log --first-parent --format=%s origin/main \
-  | grep -oE '^Merge pull request #[0-9]+ |\(#[0-9]+\)$' \
-  | grep -oE '[0-9]+' | grep -cxFf merged.txt
-git rev-list --first-parent --count origin/main
+git fetch origin && scripts/pm-evidence.sh
 ```
 
-For Delivery 2 we count again after `aaacfc5`, the merge of PR #52, with the range `aaacfc5..origin/main`.
+Then copy its table, members and issues into this subsection. `scripts/pm-evidence.sh REV` recounts an earlier revision.
 
-**Snapshot.** We counted on 20 December 2026, at revision `78328f2`, the latest commit on `main`:
+**Snapshot.** We counted on 20 December 2026, at revision `6c49f01`, the latest commit on `main`:
 
 | History | Through pull requests | All changes | Share |
 |---------|----------------------:|------------:|------:|
-| Full history | 92 | 112 | 82.14% |
-| Delivery 2 (after `aaacfc5`) | 65 | 74 | 87.84% |
+| Full history | 93 | 113 | 82.30% |
+| Delivery 2 (after `aaacfc5`) | 66 | 75 | 88.00% |
 
-: Changes that reached `main` through pull requests, at `78328f2` on 20 December 2026. \label{tab:pr-share}
+: Changes that reached `main` through pull requests, at `6c49f01` on 20 December 2026. \label{tab:pr-share}
 
-At `dcd3033`, the same count gave 78/98 (79.59%) for the full history and 51/60 (85%) for Delivery 2. The full history has passed 80% since then. Most of the direct changes record other groups' replies, report drafts and notes, which we committed straight to `main`.
+The script reproduces the earlier baseline. At `dcd3033` it gives 78/98 (79.59%) for the full history and 51/60 (85%) for Delivery 2. The full history has passed 80% since then. Most of the 20 direct changes record other groups' replies, report drafts and notes, which we committed straight to `main`. The one uncertain match is `315641c`, whose subject ends in `(#57)`. Number 57 is an issue, the grilling session it records, not a pull request, so the change counts as direct.
 
-**Members and issues.** All five members have commits on `main`. We merge each member's names and e-mail addresses into one count: Alef Keuffer 354, Afonso da Cruz Pimenta 24, Daniella De León 21, Sergio Miguel Cardoso Almeida 1 and Al Mahmud Sarker 1. Most commit subjects say what changed, for example `fix(venues): reject blank text and unknown nested properties in Venue details` and `feat(observability): Track E.8 — add OpenTelemetry tracing with Tempo and Grafana (#108)`. Of 103 issues, 96 have an assignee. The 7 without one (#107, #109, #111, #116, #117, #118 and #181) are all closed.
+**Members and issues.** All five members have commits on `main`. The repository's [`.mailmap`](https://github.com/Alef-Keuffer/feup.devops.places/blob/delivery-2/.mailmap) gives each member one name for all the names and e-mail addresses their commits carry, so no commit is counted twice. GitHub recorded three web merges by Daniella De León (PRs #90, #91 and #94) under Alef Keuffer's no-reply address, with her name, and they count as hers. The counts at `6c49f01` are Alef Keuffer 357, Afonso da Cruz Pimenta 24, Daniella De León 21, Sergio Miguel Cardoso Almeida 1 and Al Mahmud Sarker 1. Every member has at least one assigned issue: Alef Keuffer 80, Afonso da Cruz Pimenta 9, Daniella De León 7, Sergio Miguel Cardoso Almeida 1 and Al Mahmud Sarker 1. Most commit subjects say what changed, for example `fix(venues): reject blank text and unknown nested properties in Venue details` and `feat(observability): Track E.8 — add OpenTelemetry tracing with Tempo and Grafana (#108)`. Of 103 issues, 96 have an assignee. The 7 without one ([#107](https://github.com/Alef-Keuffer/feup.devops.places/issues/107), [#109](https://github.com/Alef-Keuffer/feup.devops.places/issues/109), [#111](https://github.com/Alef-Keuffer/feup.devops.places/issues/111), [#116](https://github.com/Alef-Keuffer/feup.devops.places/issues/116), [#117](https://github.com/Alef-Keuffer/feup.devops.places/issues/117), [#118](https://github.com/Alef-Keuffer/feup.devops.places/issues/118) and [#181](https://github.com/Alef-Keuffer/feup.devops.places/issues/181)) are all closed. The script lists them as gaps but does not fail on them.
 
 **Ruleset.** The [ruleset](https://github.com/Alef-Keuffer/feup.devops.places/rules/29625317) on `main` requires a pull request with zero required approvals, so an author can merge their own work once CI passes. It requires the four CI jobs of Section \ref{continuous-integration-i7}, blocks force pushes and deletion, and allows no administrator bypass. The ruleset governs changes from now on. It does not show how earlier changes reached `main`; the snapshot above does.
 
-**Demo.** `scripts/demo.sh ci` lists the issues and the merged pull requests after the I7 and I4 checks. Before submission we rerun the commands above and update Table \ref{tab:pr-share}.
+**Demo.** `scripts/demo.sh ci` lists the issues and the merged pull requests after the I7 and I4 checks. It then runs `scripts/pm-evidence.sh` at the commit of `main` whose green CI run it opened. The step fails if the full-history share is 80% or less, if a member has no commits, or if the clone lacks that commit or is shallow.

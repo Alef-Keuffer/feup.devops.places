@@ -590,7 +590,8 @@ const gateRun = (testsFailed: boolean) =>
  * Fake `docker`, `gh` and `gitleaks` on PATH: each logs its arguments to `log`. `gitleaks` exits with
  * `leaks` (1 means it found a secret). `gh` answers like the real repository: main's latest commit has
  * green run 901, a newer failed run 903 failed only lint, and GATE_RUN failed a test. FAKE_MAIN
- * (none, running, red) and FAKE_GATE (missing, lint, nolog) change that.
+ * (none, running, red) and FAKE_GATE (missing, lint, nolog) change that. A fake `pm-evidence`, passed as
+ * DEMO_PM_EVIDENCE, logs too and exits with FAKE_PM (default 0).
  */
 function fakeTools(leaks = 0): { env: Record<string, string>; log: string } {
   const dir = mkdtempSync(join(tmpdir(), 'demo-tools-'));
@@ -635,7 +636,9 @@ function fakeTools(leaks = 0): { env: Record<string, string>; log: string } {
 esac`,
   );
   tool('gitleaks', `exit ${leaks}`);
-  return { env: { PATH: `${dir}:${process.env.PATH}` }, log };
+  // scripts/pm-evidence.sh needs the full history, which CI's shallow checkout lacks; it has its own tests.
+  tool('pm-evidence', 'exit ${FAKE_PM:-0}');
+  return { env: { PATH: `${dir}:${process.env.PATH}`, DEMO_PM_EVIDENCE: join(dir, 'pm-evidence') }, log };
 }
 
 describe('demo.sh local checks', () => {
@@ -738,6 +741,16 @@ describe('demo.sh local checks', () => {
     expect(log).toContain('gitleaks git');
     expect(log).toMatch(/gh issue list/);
     expect(log).toMatch(/gh pr list --state merged/);
+    // I8 runs last, at the same main commit as the green run.
+    expect(log.trim().split('\n').at(-1)).toBe(`pm-evidence ${MAIN_SHA}`);
+  });
+
+  it('ci fails when the project management check fails', async () => {
+    const places = await fakePlaces();
+    const tools = fakeTools();
+    const { code, stderr } = await demo(['ci'], { ...places.env, ...tools.env, FAKE_PM: '1' });
+    expect(code).not.toBe(0);
+    expect(stderr).toContain('the project management check failed');
   });
 
   it.each([
