@@ -7,7 +7,7 @@ info:
     Places keeps the catalogue of Venues that Promoters can hold Events in,
     and the calendar of which Venue is booked on which days. Each
     `operationId` is the name of the system operation it implements in the
-    Delivery 1 report.
+    report.
 
     ## Identity
 
@@ -25,8 +25,8 @@ info:
     `venue-manager` role and ownership (`sub === venueManagerId`). The
     `admin` role carries no special privileges in Places.
 
-    Events (G2) and Tickets (G3) call Places directly on the private internal
-    network and name themselves in `X-Service-Name`: `events` or `tickets`.
+    Events (G2) and Tickets (G3) call Places directly on the internal
+    listener (in production an HTTPS host behind an IP allowlist) and name themselves in `X-Service-Name`: `events` or `tickets`.
     The public Gateway-facing ingress exposes only `/venues` and `/venues/*`
     and accepts only Bearer JWTs (rejecting `X-Service-Name` and returning
     404 on `/bookings/*`). A request with neither a valid Bearer JWT nor (on
@@ -609,8 +609,8 @@ components:
       name: X-Service-Name
       description: >-
         The calling service, `events` or `tickets`, set by that service.
-        Accepted only on the private internal network listener, never on the
-        public Gateway-facing ingress.
+        Accepted only on the internal listener, never on the public
+        Gateway-facing ingress.
   parameters:
     VenueId:
       name: venueId

@@ -49,7 +49,7 @@ The end-to-end scenario is the Venue Manager cancelling a Booking, which reaches
 
 ## Consequences
 
-- On 2026-12-15 [G2 confirmed](../groups/2026-12-15-g2-to-g5.md) that production `PLACES_API_URL` points to `https://places-internal.16-170-80-134.sslip.io`. Their EC2 received `200` for `GET /venues` with `X-Service-Name: events`. G2 also agreed to the six-step cancellation flow. The production rehearsal (#165) will check the Booking and Billing steps across the live services.
+- On 2026-12-15 [G2 confirmed](../groups/2026-12-15-g2-to-g5.md) that production `PLACES_API_URL` points to `https://places-internal.16-170-80-134.sslip.io`. Their EC2 received `200` for `GET /venues` with `X-Service-Name: events`. G2 also agreed to the six-step cancellation flow. The full production rehearsal (#165) passed separately on 2026-12-15 at 19:43 UTC, with `scripts/demo.sh scenario` at `24b5bf1` through G4's Gateway: the Event and G3's venue charge both became `CANCELLED`, and the cached Rating matched G1's.
 - G2 is shown in production with a real token from G4's Users service. G1 runs against every group's live deployment, and G3 is shown with G4's shared Compose. The report states which stack each rubric item uses, and `scripts/demo.sh plan` prints the same split from the code.
 - The scenario now depends on four deployments staying up: G4's AWS Gateway, G4's Amazon MQ, G2's EC2 and G3's EC2. A scheduled workflow (`demo-smoke.yml`) runs `scripts/demo.sh rehearse` against production every day until 2026-12-21, so a broken peer shows up before the demo.
 - The internal listener is on the internet, and an IP allowlist is all that protects it. ADR-0011 records the risk and the upgrade path.

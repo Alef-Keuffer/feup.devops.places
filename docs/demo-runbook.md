@@ -29,7 +29,7 @@ Time spent fixing setup counts against the 20-minute slot (`docs/project-grading
 ### 1. Production stack (`prod`) — check T-60 min
 
 - [ ] Confirm the overnight `demo-smoke.yml` workflow run on GitHub Actions is green.
-- [ ] Verify the EC2 `c7i-flex.large` host (`i-04db750d86a49cf2f`, `eu-north-1`, Elastic IP `16.170.80.134`) is running the Delivery 2 tag (deployed with `./scripts/deploy.sh ec2-user@places.16-170-80-134.sslip.io delivery-2`; SSH `ssh -i ~/.ssh/id_ed25519 ec2-user@16.170-80-134`, checkout at `~/feup.devops.places`, `.env` mode `600` on host only with `PROD_RABBITMQ_URL`, `PROD_REVIEWS_URL`, `PUBLIC_HOST`, `INTERNAL_HOST`, `OBSERVABILITY_HOST`, `OBSERVABILITY_USER`, `OBSERVABILITY_PASSWORD_HASH`, `GRAFANA_ADMIN_USER`, `GRAFANA_ADMIN_PASSWORD`).
+- [ ] Verify the EC2 `c7i-flex.large` host (`i-04db750d86a49cf2f`, `eu-north-1`, Elastic IP `16.170.80.134`) is running the Delivery 2 tag (deployed with `./scripts/deploy.sh ec2-user@places.16-170-80-134.sslip.io delivery-2`; SSH `ssh -i ~/.ssh/id_ed25519 ec2-user@16.170.80.134`, checkout at `~/feup.devops.places`, `.env` mode `600` on host only with `PROD_RABBITMQ_URL`, `PROD_REVIEWS_URL`, `PUBLIC_HOST`, `INTERNAL_HOST`, `OBSERVABILITY_HOST`, `OBSERVABILITY_USER`, `OBSERVABILITY_PASSWORD_HASH`, `GRAFANA_ADMIN_USER`, `GRAFANA_ADMIN_PASSWORD`).
 - [ ] Confirm all nine production containers (`postgres`, `places-1`, `places-2`, `nginx`, `caddy`, `prometheus`, `loki`, `tempo`, `grafana`) are up, and the two replicas healthy.
 - [ ] If a replica was recreated outside `deploy.sh` (for example `docker compose up -d places-2`), it may have a new IP that Nginx does not know: run `docker compose exec -T nginx nginx -s reload` on the host.
 - [ ] Confirm `r2` can reach the host: `ssh -o BatchMode=yes ec2-user@places.16-170-80-134.sslip.io true` succeeds with your key in the ssh agent. For another user, key or path, export `DEMO_PROD_SSH` and `DEMO_PROD_DIR`.
@@ -49,6 +49,8 @@ Time spent fixing setup counts against the 20-minute slot (`docs/project-grading
   ```
 
   [G2's address is auto-assigned](groups/2026-12-15-g2-to-g5.md). Before a planned stop/start, coordinate with G2 and remove the old IP from the active Caddy allowlist before release. If it has already changed, remove the old IP immediately. Confirm the new IP with G2, update `Caddyfile`, redeploy and ensure Caddy has loaded the change. Repeat both checks.
+
+  G3 has not confirmed whether `13.53.98.231` is an Elastic IP; Ticketing calls Places only as an optional fallback (ADR-0011). If it changes, follow the same steps with G3, and ask G3 to check `GET /venues/{venueId}` with `X-Service-Name: tickets` from its EC2 instead of the request above.
 
 ### Rolling out the observability host (ADR-0014)
 

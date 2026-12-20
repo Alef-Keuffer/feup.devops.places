@@ -53,6 +53,6 @@ Limits. `docker kill` is a manual stop, so Docker applies neither `restart: on-f
 
 **Demo.** On production, `./scripts/demo.sh r2` sends 40 requests, 0.1 s apart, to `GET /venues` on the public host `https://places.16-170-80-134.sslip.io` with a Venue Manager's token. Meanwhile it runs Docker Compose on the EC2 host over ssh:
 
-1. `docker compose kill places-1`: every request answers `200`, and the container exits `137`. `docker compose logs places-2` shows `Acquired outbox relay leader advisory lock`. The script then starts `places-1` and waits until it is healthy.
+1. `docker compose kill places-1`: every request answers `200`, and the container exits `137`. If `places-1` held the outbox lock, `docker compose logs places-2` shows `Acquired outbox relay leader advisory lock`. The script then starts `places-1` and waits until it is healthy.
 2. `docker compose stop places-1`: every request answers `200`, the log shows `Received shutdown signal; draining Places`, and the container exits `0`. The script starts `places-1` again.
 3. In the production *O1 · Request Rate (req/s)* panel, which splits by replica, the stopped replica's line drops to zero and the other's rises.
