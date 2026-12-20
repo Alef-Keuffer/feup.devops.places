@@ -74,7 +74,7 @@ We rejected running only on Group 4's integrated Compose for G1 and G2, because 
 | Stack | Configuration files | Rubric items | `scripts/demo.sh` steps |
 |-----------------|-------------------------------|---------------|-----------------------------------|
 | **Production** (AWS EC2 `c7i-flex.large`) | `docker-compose.yml`, `docker-compose.prod.yml`, `Caddyfile`, deployed via `scripts/deploy.sh` | G1, G2, I6, R1, R2, O1, O2 | `scenario` (G1, G2, I6), `r1` (R1), `r2` (R2), `traffic` (O1), `o2` (O2) |
-| **Local** (fresh clone) | `docker-compose.yml` | I1--I8, A1--A5 | `ops` (I1, A2), `compose` (I5), `openapi` (I2), `security` (I3), `event` (supplementary I6, A4), `ci` (I7, I4, I8), `diagram` (A1), `data` (A3), `communication` (A4), `tokens` (A5) |
+| **Local** (fresh clone) | `docker-compose.yml` | I1--I5, I7, I8, supplementary I6, A1--A5 | `ops` (I1, A2), `compose` (I5), `openapi` (I2), `security` (I3), `event` (supplementary I6, A4), `ci` (I7, I4, I8), `diagram` (A1), `data` (A3), `communication` (A4), `tokens` (A5) |
 | **Integrated** (G4 shared Compose) | Group 4's `compose.integration.yaml` (`dcn-integration`) | G3, A1 | `integrated` |
 
 : The three stacks Places runs on, the rubric items each demonstrates, and the corresponding `scripts/demo.sh` steps (matching `scripts/demo.sh plan`). \label{tab:stacks}
@@ -138,3 +138,36 @@ The [ruleset](https://github.com/Alef-Keuffer/feup.devops.places/rules/29625317)
 **Green `main`.** At revision `8433134` (16 December 2026), [run 49763518335](https://github.com/Alef-Keuffer/feup.devops.places/actions/runs/49763518335) for the latest commit on `main` passed all four jobs.
 
 **Demo.** `scripts/demo.sh ci` asks GitHub for the latest commit on `main` and opens the CI run for that commit. It fails if the commit has no run, if the run is still in progress, or if the run did not succeed; it never falls back to an older green run. It then opens run 49141166944 and checks that the run still qualifies: its test step failed, and its log shows a failing test or coverage below 50%. If the run is missing or does not qualify, the step fails and says why. The step does not search for the newest failed run, which could have failed on lint, the secret scan or the runner. It then runs the I4 and I8 checks: `gitleaks` over the whole history, the issues and the merged pull requests. On 16 December 2026 we ran it at revision `5d92447`, and it passed. It opened run 49763518335 for commit `8433134` on `main` and run 49141166944, which failed on the assertion above.
+
+## Project management (I8)
+
+We track work in [GitHub issues](https://github.com/Alef-Keuffer/feup.devops.places/issues) and bring changes to `main` through [pull requests](https://github.com/Alef-Keuffer/feup.devops.places/pulls?q=is%3Apr+is%3Amerged). The rubric asks for more than 80% of changes to reach `main` through pull requests, so we measure that share from the history.
+
+**How we count.** Each first-parent commit on `main` is one change, including the initial commit. A change counts as a pull request when its subject names a pull request that GitHub lists as merged: `Merge pull request #N` for a merge commit, or a trailing `(#N)` for a squash merge. Every other first-parent commit is a direct change. We match on the subject because the repository's history was rewritten, so GitHub's merge commit ids no longer match the old merges. The figure must be strictly greater than 80% before rounding. These commands reproduce it from a full clone:
+
+```sh
+gh pr list --state merged --limit 1000 --json number --jq '.[].number' > merged.txt
+git log --first-parent --format=%s origin/main \
+  | grep -oE '^Merge pull request #[0-9]+ |\(#[0-9]+\)$' \
+  | grep -oE '[0-9]+' | grep -cxFf merged.txt
+git rev-list --first-parent --count origin/main
+```
+
+For Delivery 2 we count again after `aaacfc5`, the merge of PR #52, with the range `aaacfc5..origin/main`.
+
+**Snapshot.** We counted on 20 December 2026, at revision `78328f2`, the latest commit on `main`:
+
+| History | Through pull requests | All changes | Share |
+|---------|----------------------:|------------:|------:|
+| Full history | 92 | 112 | 82.14% |
+| Delivery 2 (after `aaacfc5`) | 65 | 74 | 87.84% |
+
+: Changes that reached `main` through pull requests, at `78328f2` on 20 December 2026. \label{tab:pr-share}
+
+At `dcd3033`, the same count gave 78/98 (79.59%) for the full history and 51/60 (85%) for Delivery 2. The full history has passed 80% since then. Most of the direct changes record other groups' replies, report drafts and notes, which we committed straight to `main`.
+
+**Members and issues.** All five members have commits on `main`. We merge each member's names and e-mail addresses into one count: Alef Keuffer 354, Afonso da Cruz Pimenta 24, Daniella De León 21, Sergio Miguel Cardoso Almeida 1 and Al Mahmud Sarker 1. Most commit subjects say what changed, for example `fix(venues): reject blank text and unknown nested properties in Venue details` and `feat(observability): Track E.8 — add OpenTelemetry tracing with Tempo and Grafana (#108)`. Of 103 issues, 96 have an assignee. The 7 without one (#107, #109, #111, #116, #117, #118 and #181) are all closed.
+
+**Ruleset.** The [ruleset](https://github.com/Alef-Keuffer/feup.devops.places/rules/29625317) on `main` requires a pull request with zero required approvals, so an author can merge their own work once CI passes. It requires the four CI jobs of Section \ref{continuous-integration-i7}, blocks force pushes and deletion, and allows no administrator bypass. The ruleset governs changes from now on. It does not show how earlier changes reached `main`; the snapshot above does.
+
+**Demo.** `scripts/demo.sh ci` lists the issues and the merged pull requests after the I7 and I4 checks. Before submission we rerun the commands above and update Table \ref{tab:pr-share}.
