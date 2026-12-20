@@ -33,7 +33,9 @@
 #   DEMO_PROD_SSH            the ssh target on the EC2 host (default ec2-user@places.16-170-80-134.sslip.io;
 #                            key in your ssh agent or ~/.ssh/config; r1 needs passwordless sudo there), with
 #   DEMO_PROD_DIR            its deploy checkout (default ~/feup.devops.places, as scripts/deploy.sh)
-# The ci step needs gh (logged in), jq and gitleaks; the compose step runs docker compose in this checkout.
+# The ci step needs gh (logged in), jq and gitleaks, and a full clone holding GitHub's main (run git fetch);
+#   it runs DEMO_PM_EVIDENCE (default scripts/pm-evidence.sh) for I8. The compose step runs docker compose
+#   in this checkout.
 # Works with macOS's bash 3.2: no associative arrays, no mapfile.
 set -euo pipefail
 
@@ -71,7 +73,7 @@ r1              prod        R1        no    cut Places off Amazon MQ with an ipt
 r2              prod        R2        no    over ssh, kill, then stop, places-1 under load: every request answers 200
 traffic         prod        O1        no    send 2xx, 401, 403 and 404 requests to the public host for the Grafana panels
 o2              prod        O2        no    send a request with an X-Correlation-Id, print its Request trace link
-ci              local       I7,I4,I8  yes   green CI run of the latest main commit, verified failed-gate run, gitleaks over all history, issues, merged PRs
+ci              local       I7,I4,I8  yes   green CI run of the latest main commit, verified failed-gate run, gitleaks over all history, issues, merged PRs, scripts/pm-evidence.sh
 diagram         local       A1        no    Figure 3: Nginx, both Places replicas and PostgreSQL (peers in integrated)
 data            local       A3        no    the call refreshRatings makes to G1, GET /api/v1/ratings/venues, then that Rating in Places
 communication   local       A4        no    POST /bookings as G2 answers 201, then BookingConfirmed arrives on exchange places
@@ -880,6 +882,8 @@ step_ci() {
   prs=$(gh pr list --state merged --limit 10) || die "gh could not list the pull requests"
   [ -n "$prs" ] || die "no merged pull requests"
   echo "$prs"
+  # I8: the share of changes through PRs, commits per member and issue assignments at GitHub's main.
+  bash "${DEMO_PM_EVIDENCE:-$ROOT/scripts/pm-evidence.sh}" "$sha" || die "the project management check failed"
 }
 
 step_integrated() {

@@ -18,6 +18,7 @@ input-files:
 pdf-engine: xelatex
 filters:
   - ${.}/version.lua
+  - ${.}/pm-evidence.lua
 citeproc: true
 bibliography: ${.}/references.bib
 include-in-header: ${.}/preamble.tex

@@ -1,0 +1,9 @@
+# One name per member, whatever name their commits carry (git help gitmailmap).
+# scripts/pm-evidence.sh counts commits by these names (report Sec. "Project management (I8)").
+# Alef Keuffer's GitHub no-reply address is not mapped: GitHub recorded three of Daniella De León's web merges
+# (PRs #90, #91 and #94) under that address with her name, and they count as hers.
+Daniella De León <daniella.deleon@utp.ac.pa>
+Al Mahmud Sarker <almahmuds427@gmail.com>
+Sergio Miguel Cardoso Almeida <sergioalmeida29.05@gmail.com>
+Afonso da Cruz Pimenta <afonsocpimenta04@gmail.com>
+Afonso da Cruz Pimenta <161599758+APimenta4@users.noreply.github.com>
