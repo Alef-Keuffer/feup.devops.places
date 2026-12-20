@@ -50,7 +50,7 @@ Time spent fixing setup counts against the 20-minute slot (`docs/project-grading
 
   [G2's address is auto-assigned](groups/2026-12-15-g2-to-g5.md). Before a planned stop/start, coordinate with G2 and remove the old IP from the active Caddy allowlist before release. If it has already changed, remove the old IP immediately. Confirm the new IP with G2, update `Caddyfile`, redeploy and ensure Caddy has loaded the change. Repeat both checks.
 
-  G3 has yet to confirm whether `13.53.98.231` is an Elastic IP. If it changes, follow the same steps with G3, and ask G3 to check `GET /venues/{venueId}` with `X-Service-Name: tickets` from its EC2 instead of the request above.
+  G3 has not confirmed whether `13.53.98.231` is an Elastic IP; Ticketing calls Places only as an optional fallback (ADR-0011). If it changes, follow the same steps with G3, and ask G3 to check `GET /venues/{venueId}` with `X-Service-Name: tickets` from its EC2 instead of the request above.
 
 ### Rolling out the observability host (ADR-0014)
 

@@ -46,7 +46,7 @@ Places' application code is unchanged: it still trusts `X-Service-Name` on `:300
 
 ### When a peer changes address
 
-G2 has confirmed access to the internal host (Section \ref{production-topology-three-hosts-and-ip-allowlist}) and will give us advance notice of changes to its auto-assigned address. G3 has yet to confirm whether its address is an Elastic IP, and that Ticketing's production `PLACES_URL` points to the internal host. We follow the procedure in `docs/demo-runbook.md` when an address changes.
+G2 has confirmed access to the internal host (Section \ref{production-topology-three-hosts-and-ip-allowlist}) and will give us advance notice of changes to its auto-assigned address. G3 has not confirmed whether its address is an Elastic IP, or whether Ticketing's production `PLACES_URL` points to the internal host; Ticketing calls Places only as an optional fallback, so neither blocks it (Section \ref{production-topology-three-hosts-and-ip-allowlist}). We follow the procedure in `docs/demo-runbook.md` when an address changes.
 
 1. Coordinate any planned stop/start with the peer and remove the old address from Caddy's live allowlist before release. If the address has already changed, remove the old entry immediately.
 2. Confirm the replacement address with the peer, update the allowlist in `Caddyfile`, redeploy and verify that Caddy has loaded the change.
