@@ -155,7 +155,7 @@ git rev-list --first-parent --count origin/main
 
 For Delivery 2 we count again after `aaacfc5`, the merge of PR #52, with the range `aaacfc5..origin/main`.
 
-**Snapshot.** On 20 December 2026, at revision `78328f2` on `main`:
+**Snapshot.** We counted on 20 December 2026, at revision `78328f2`, the latest commit on `main`:
 
 | History | Through pull requests | All changes | Share |
 |---------|----------------------:|------------:|------:|
