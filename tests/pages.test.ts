@@ -48,6 +48,16 @@ describe('grader panel on GitHub Pages (#195)', () => {
     expect(page).not.toMatch(/<table/);
   });
 
+  it('links the report PDF from the intro, next to the rubric appendix and with the README URL (#215)', () => {
+    const intro = page.match(/<p class="intro">([\s\S]*?)<\/p>/)?.[1] ?? '';
+    const links = [...intro.matchAll(/href="([^"]+)"/g)].map(([, href]) => href);
+    expect(links).toEqual([
+      `${repo}/releases/latest`,
+      `${repo}/blob/main/report/9-references-and-appendix.md#rubric-evidence`,
+    ]);
+    expect(fromRepo('README.md')).toContain(`(${repo}/releases/latest)`);
+  });
+
   it('holds no password', () => {
     expect(page).not.toMatch(/password|passwd|:\/\/[^/"\s]+:[^/"\s]+@/i);
   });
